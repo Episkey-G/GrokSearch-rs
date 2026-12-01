@@ -324,6 +324,7 @@ dependencies = [
  "axum",
  "base64",
  "getrandom 0.3.4",
+ "httpdate",
  "percent-encoding",
  "quick-xml",
  "reqwest",

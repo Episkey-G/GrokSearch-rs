@@ -11,6 +11,7 @@ use crate::error::{GrokSearchError, Result};
 /// without env-driven config).
 pub fn build_client(timeout: Duration) -> Client {
     Client::builder()
+        .user_agent(concat!("grok-search-rs/", env!("CARGO_PKG_VERSION")))
         .timeout(timeout)
         .gzip(true)
         .pool_idle_timeout(Some(Duration::from_secs(90)))
@@ -64,6 +65,7 @@ pub(crate) fn is_public_ip(ip: &std::net::IpAddr) -> bool {
 fn restricted_client_builder(timeout: Duration) -> reqwest::ClientBuilder {
     use reqwest::redirect::Policy;
     Client::builder()
+        .user_agent(concat!("grok-search-rs/", env!("CARGO_PKG_VERSION")))
         .timeout(timeout)
         .gzip(true)
         .pool_idle_timeout(Some(Duration::from_secs(90)))
@@ -136,6 +138,7 @@ pub fn build_restricted_client_pinned(
 /// error strings.
 pub struct HttpFailure {
     pub status: Option<u16>,
+    pub retry_after: Option<Duration>,
     pub error: GrokSearchError,
 }
 
@@ -143,6 +146,7 @@ impl HttpFailure {
     fn transport(error: GrokSearchError) -> Self {
         Self {
             status: None,
+            retry_after: None,
             error,
         }
     }
@@ -161,6 +165,134 @@ pub async fn post_json(
     post_json_with_status(client, endpoint, api_key, body, label)
         .await
         .map_err(|failure| failure.error)
+}
+
+/// One bounded AI attempt sequence. Key failover and transient retries share
+/// the caller's deadline; the retry counter never resets when keys rotate.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn post_ai_json(
+    client: &Client,
+    endpoint: &str,
+    credential: &dyn crate::credentials::CredentialProvider,
+    body: &Value,
+    label: &str,
+    deadline: tokio::time::Instant,
+    session_id: Option<&reqwest::header::HeaderValue>,
+) -> Result<Value> {
+    let timeout = || GrokSearchError::Timeout(format!("{label} request deadline reached"));
+    let count = credential.credential_count().max(1);
+    let start = credential.start_index();
+    let mut offset = 0;
+    let mut retries = 0;
+    // Resolve once: errors may echo any configured key, not just the active one.
+    let mut tokens = Vec::with_capacity(count);
+    for index in 0..count {
+        tokens.push(
+            tokio::time::timeout_at(deadline, credential.bearer_token_at(index))
+                .await
+                .map_err(|_| timeout())??,
+        );
+    }
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(timeout());
+        }
+        let token = &tokens[(start + offset) % count];
+        let mut request = client.post(endpoint).bearer_auth(token).json(body);
+        if let Some(value) = session_id {
+            request = request.header("x-opencode-session", value);
+        }
+        let result = tokio::time::timeout_at(deadline, send_json(request, label))
+            .await
+            .map_err(|_| timeout())?;
+        match result {
+            Ok(value) => return Ok(value),
+            Err(mut failure) => {
+                failure.error = redact_ai_error(failure.error, &tokens, session_id);
+                if failure
+                    .status
+                    .is_some_and(crate::providers::keyring::is_key_scoped_status)
+                    && offset + 1 < count
+                {
+                    eprintln!(
+                        "grok-search-rs: {label} key {}/{} hit HTTP {}; rotating to next key",
+                        (start + offset) % count + 1,
+                        count,
+                        failure.status.unwrap_or_default()
+                    );
+                    offset += 1;
+                    continue;
+                }
+                let transient = failure
+                    .status
+                    .is_some_and(|status| status == 429 || (500..=599).contains(&status))
+                    || matches!(failure.error, GrokSearchError::Timeout(_));
+                if !credential.supports_retry() || !transient || retries == 2 {
+                    return Err(failure.error);
+                }
+                let backoff = Duration::from_millis(if retries == 0 { 250 } else { 1000 });
+                let delay = failure.retry_after.unwrap_or(backoff).max(backoff);
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if delay >= remaining {
+                    return Err(failure.error);
+                }
+                retries += 1;
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+}
+
+fn redact_ai_error(
+    error: GrokSearchError,
+    tokens: &[String],
+    session_id: Option<&reqwest::header::HeaderValue>,
+) -> GrokSearchError {
+    let redact = |mut text: String| {
+        for secret in tokens
+            .iter()
+            .map(String::as_str)
+            .chain(session_id.and_then(|v| v.to_str().ok()))
+        {
+            if secret.is_empty() {
+                continue;
+            }
+            text = text.replace(secret, "<REDACTED>");
+            if let Ok(encoded) = serde_json::to_string(secret) {
+                text = text.replace(&encoded[1..encoded.len() - 1], "<REDACTED>");
+            }
+        }
+        text
+    };
+    match error {
+        GrokSearchError::Provider(text) => GrokSearchError::Provider(redact(text)),
+        GrokSearchError::Timeout(text) => GrokSearchError::Timeout(redact(text)),
+        GrokSearchError::Parse(text) => GrokSearchError::Parse(redact(text)),
+        other => other,
+    }
+}
+
+/// Validate a conversation header before any network request. Never echo its value.
+pub(crate) fn parse_session_id(
+    value: Option<&str>,
+) -> Result<Option<reqwest::header::HeaderValue>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if !value.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        return Err(GrokSearchError::InvalidParams(
+            "GROK_SEARCH_SESSION_ID must be a printable ASCII header value".into(),
+        ));
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let mut header = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+        GrokSearchError::InvalidParams("invalid GROK_SEARCH_SESSION_ID header value".into())
+    })?;
+    header.set_sensitive(true);
+    Ok(Some(header))
 }
 
 /// Status-aware variant of [`post_json`]: identical behavior, but non-2xx
@@ -226,6 +358,22 @@ async fn send_json(
     })?;
 
     let status = response.status();
+    let retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|value| {
+            value
+                .parse::<u64>()
+                .ok()
+                .map(Duration::from_secs)
+                .or_else(|| {
+                    httpdate::parse_http_date(value).ok().map(|date| {
+                        date.duration_since(std::time::SystemTime::now())
+                            .unwrap_or_default()
+                    })
+                })
+        });
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -240,15 +388,18 @@ async fn send_json(
     }
 
     let bytes = response.bytes().await.map_err(|err| {
-        HttpFailure::transport(GrokSearchError::Provider(format!(
-            "{label} body read failed: {err}"
-        )))
+        HttpFailure::transport(if err.is_timeout() {
+            GrokSearchError::Timeout(format!("{label} body read timed out: {err}"))
+        } else {
+            GrokSearchError::Provider(format!("{label} body read failed: {err}"))
+        })
     })?;
 
     if !status.is_success() {
         let text = String::from_utf8_lossy(&bytes);
         return Err(HttpFailure {
             status: Some(status.as_u16()),
+            retry_after,
             error: GrokSearchError::Provider(format!("{label} returned HTTP {status}: {text}")),
         });
     }
@@ -267,11 +418,13 @@ async fn read_sse_json(response: &mut Response, label: &str) -> Result<Value> {
     let mut last_json = None;
     let mut chat_metadata = None;
 
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|err| GrokSearchError::Provider(format!("{label} stream read failed: {err}")))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        if err.is_timeout() {
+            GrokSearchError::Timeout(format!("{label} stream read timed out: {err}"))
+        } else {
+            GrokSearchError::Provider(format!("{label} stream read failed: {err}"))
+        }
+    })? {
         buffer.extend_from_slice(&chunk);
 
         while let Some((event, rest)) = split_sse_event(&buffer) {

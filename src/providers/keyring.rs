@@ -16,20 +16,23 @@ pub(crate) struct KeyRing {
 }
 
 impl KeyRing {
-    /// Split a comma-separated key list into the ring. Whitespace around each
+    /// Split a delimited key list into the ring. Whitespace around each
     /// segment is trimmed and empty segments are dropped, so `"a, b,"` yields
     /// two keys. When no non-empty segment remains (e.g. the raw value is
     /// empty), the raw value is kept as a single key — preserving the previous
     /// single-key behavior where a bogus key simply fails upstream with 401.
     pub(crate) fn parse(raw: &str) -> Self {
         let mut keys: Vec<String> = raw
-            .split(',')
+            .split(|ch: char| matches!(ch, ',' | '，' | ';' | '；') || ch.is_whitespace())
             .map(str::trim)
             .filter(|segment| !segment.is_empty())
             .map(str::to_string)
             .collect();
         if keys.is_empty() {
             keys.push(raw.to_string());
+        }
+        if keys.len() == 1 && !keys[0].is_ascii() {
+            eprintln!("grok-search-rs: API key contains non-ASCII characters after splitting; check the key separator (comma, semicolon, or whitespace). Key value omitted.");
         }
         // Start at a random offset. On the HTTP transport the provider (and this
         // ring) is rebuilt per request, so a fixed start of 0 would make every
@@ -110,6 +113,21 @@ mod tests {
         let ring = KeyRing::parse("");
         assert_eq!(ring.len(), 1);
         assert_eq!(ring.key(0), "");
+    }
+
+    #[test]
+    fn every_supported_separator_and_empty_value_preserves_the_contract() {
+        for separator in [",", "，", ";", "；", " ", "\t", "\n", "\u{2003}"] {
+            let ring = KeyRing::parse(&format!("first{separator}second"));
+            assert_eq!(ring.len(), 2);
+            assert_eq!(ring.key(0), "first");
+            assert_eq!(ring.key(1), "second");
+        }
+        for raw in ["", " ,，;； \n"] {
+            let ring = KeyRing::parse(raw);
+            assert_eq!(ring.len(), 1);
+            assert_eq!(ring.key(0), raw);
+        }
     }
 
     #[test]

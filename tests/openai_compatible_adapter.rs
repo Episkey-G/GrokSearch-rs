@@ -11,6 +11,7 @@ fn sample_request() -> SearchRequest {
             content: vec![ContentBlock::text("hello")],
         }],
         tools: vec![SearchTool::web_search()],
+        reasoning_effort: None,
     }
 }
 
@@ -23,6 +24,18 @@ fn payload_includes_tools_when_web_search_enabled() {
     assert_eq!(payload["messages"][0]["role"], "system");
     assert_eq!(payload["messages"][1]["role"], "user");
     assert_eq!(payload["messages"][1]["content"], "hello");
+    assert!(
+        payload.get("reasoning_effort").is_none(),
+        "reasoning_effort must be omitted when unset"
+    );
+}
+
+#[test]
+fn payload_includes_reasoning_effort_when_set() {
+    let mut req = sample_request();
+    req.reasoning_effort = Some("high".into());
+    let payload = to_chat_completions_payload(&req, "grok-4.3-fast", true);
+    assert_eq!(payload["reasoning_effort"], "high");
 }
 
 #[test]
@@ -62,6 +75,11 @@ fn extracts_openai_style_annotations() {
     assert_eq!(resp.sources.len(), 2);
     assert_eq!(resp.sources[0].url, "https://a.example/1");
     assert_eq!(resp.sources[0].title.as_deref(), Some("A"));
+    // OpenAI emits url_citation annotations only for what the answer cites.
+    assert!(resp
+        .sources
+        .iter()
+        .all(|s| s.evidence.as_deref() == Some("cited")));
 }
 
 #[test]
@@ -234,6 +252,88 @@ fn extracts_array_form_message_content() {
 }
 
 #[test]
+fn ranks_inline_citations_ahead_of_search_sources() {
+    // Auto-search gateways list every hit in `search_sources`; the URLs the
+    // answer cites must lead, in citation order, not trail the hit list.
+    let raw = json!({
+        "choices": [{
+            "message": { "content": "a[[1]](https://m.example/c) b[[2]](https://m.example/b)." }
+        }],
+        "search_sources": [
+            { "url": "https://m.example/a", "title": "MA" },
+            { "url": "https://m.example/b", "title": "MB" },
+            { "url": "https://m.example/c", "title": "MC" }
+        ]
+    });
+    let resp = parse_chat_completions(&raw).expect("parse");
+    let urls: Vec<_> = resp.sources.iter().map(|s| s.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://m.example/c",
+            "https://m.example/b",
+            "https://m.example/a"
+        ]
+    );
+    assert_eq!(resp.sources[0].title.as_deref(), Some("MC"));
+    let evidence: Vec<_> = resp.sources.iter().map(|s| s.evidence.as_deref()).collect();
+    assert_eq!(evidence, [Some("cited"), Some("cited"), None]);
+}
+
+#[test]
+fn zero_width_annotations_are_not_labelled_cited() {
+    // xAI lists sources its search merely encountered as zero-width (0..0)
+    // url_citation annotations; only a span that covers text is a citation.
+    let raw = json!({
+        "choices": [{
+            "message": {
+                "content": "Body.",
+                "annotations": [
+                    {
+                        "type": "url_citation",
+                        "url_citation": { "url": "https://seen.example/a", "start_index": 0, "end_index": 0 }
+                    },
+                    {
+                        "type": "url_citation",
+                        "url_citation": { "url": "https://cited.example/b", "start_index": 0, "end_index": 4 }
+                    }
+                ]
+            }
+        }]
+    });
+    let resp = parse_chat_completions(&raw).expect("parse");
+    let labelled: Vec<_> = resp
+        .sources
+        .iter()
+        .map(|s| (s.url.as_str(), s.evidence.as_deref()))
+        .collect();
+    assert_eq!(
+        labelled,
+        [
+            ("https://cited.example/b", Some("cited")),
+            ("https://seen.example/a", None)
+        ]
+    );
+}
+
+#[test]
+fn single_object_annotation_is_labelled_cited() {
+    // Path 1 accepts a lone annotation object as well as an array; it must be
+    // labelled like any other citation.
+    let raw = json!({
+        "choices": [{
+            "message": {
+                "content": "Body.",
+                "annotations": { "type": "url_citation", "url": "https://lone.example/a" }
+            }
+        }]
+    });
+    let resp = parse_chat_completions(&raw).expect("parse");
+    assert_eq!(resp.sources.len(), 1);
+    assert_eq!(resp.sources[0].evidence.as_deref(), Some("cited"));
+}
+
+#[test]
 fn inline_scanner_recovers_after_malformed_citation() {
     // P2 fix: a single malformed `[[1]](no-close` previously aborted the scan,
     // dropping every subsequent valid citation.
@@ -276,4 +376,44 @@ fn provider_request_model_overrides_self_model() {
     let payload = to_chat_completions_payload(&req, chosen, true);
     assert_eq!(payload["model"], "grok-4-1-fast-reasoning");
     let _ = fake_provider_search; // silence dead_code if ever orphaned
+}
+
+#[test]
+fn client_search_tool_call_has_a_specific_diagnostic() {
+    let raw = serde_json::json!({"choices":[{"finish_reason":"tool_calls","message":{
+        "content":null,"tool_calls":[{"id":"call_1","type":"function","function":{
+            "name":"plugin_web_search","arguments":"{\"query_key\":\"test\"}"}}]
+    }}]});
+    let error = grok_search_rs::adapters::chat_completions_response::parse_chat_completions(&raw)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("client-side search tool execution"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("plugin_web_search"));
+    assert_ne!(error.code(), -32700);
+}
+
+#[test]
+fn final_answers_and_unrelated_tools_keep_existing_parser_behavior() {
+    use grok_search_rs::adapters::chat_completions_response::parse_chat_completions;
+    let mut raw = serde_json::json!({"choices":[{"finish_reason":"tool_calls","message":{
+        "content":null,"tool_calls":[{"type":"function","function":{"name":"delete_file","arguments":"{}"}}]
+    }}]});
+    assert!(matches!(
+        parse_chat_completions(&raw),
+        Err(grok_search_rs::error::GrokSearchError::Parse(_))
+    ));
+    raw["choices"][0]["message"]["tool_calls"][0]["function"]["name"] =
+        serde_json::json!("web_search");
+    raw["choices"][0]["message"]["content"] = serde_json::json!("final answer");
+    assert_eq!(
+        parse_chat_completions(&raw).unwrap().content,
+        "final answer"
+    );
+    raw["choices"][0]["message"]["content"] = serde_json::Value::Null;
+    raw["citations"] = serde_json::json!(["https://example.com"]);
+    assert_eq!(parse_chat_completions(&raw).unwrap().sources.len(), 1);
 }

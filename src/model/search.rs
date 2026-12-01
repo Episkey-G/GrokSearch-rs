@@ -7,6 +7,11 @@ pub struct SearchRequest {
     pub system: Option<String>,
     pub messages: Vec<SearchMessage>,
     pub tools: Vec<SearchTool>,
+    /// Optional reasoning effort for Grok / OpenAI-compatible gateways.
+    /// Responses: `reasoning.effort`. Chat Completions: top-level `reasoning_effort`.
+    /// Values: `low` | `medium` | `high` | `xhigh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +69,8 @@ pub struct SearchFilters {
     pub recency_days: Option<u32>,
     pub include_domains: Vec<String>,
     pub exclude_domains: Vec<String>,
+    /// Exa-only result category; see `ProviderSpec::supports_category`.
+    pub category: Option<String>,
 }
 
 impl SearchFilters {
@@ -71,5 +78,6 @@ impl SearchFilters {
         self.recency_days.is_none()
             && self.include_domains.is_empty()
             && self.exclude_domains.is_empty()
+            && self.category.is_none()
     }
 }

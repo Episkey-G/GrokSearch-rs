@@ -23,6 +23,8 @@ pub struct Config {
     pub grok_auth_mode: AuthMode,
     pub grok_auth_file: Option<PathBuf>,
     pub grok_model: String,
+    /// Explicit upstream conversation ID; never printed in diagnostics.
+    pub grok_session_id: Option<String>,
     pub web_search_enabled: bool,
     pub x_search_enabled: bool,
     pub tavily_api_url: String,
@@ -57,6 +59,9 @@ pub struct Config {
     pub enrich_max_chars: usize,
     pub max_inline_sources: usize,
     pub response_max_chars: usize,
+    pub used_sources_only: bool,
+    /// Optional default reasoning effort; omitted uses the upstream default.
+    pub reasoning_effort: Option<String>,
     /// Where the config file was looked for, whether or not one was there.
     /// Worth reporting even when absent — it tells the operator where to put
     /// one.
@@ -119,6 +124,7 @@ impl std::fmt::Debug for Config {
             .field("grok_auth_mode", &self.grok_auth_mode)
             .field("grok_auth_file", &self.grok_auth_file)
             .field("grok_model", &self.grok_model)
+            .field("grok_session_id", &mask(&self.grok_session_id))
             .field("web_search_enabled", &self.web_search_enabled)
             .field("x_search_enabled", &self.x_search_enabled)
             .field("tavily_api_url", &self.tavily_api_url)
@@ -154,6 +160,8 @@ impl std::fmt::Debug for Config {
             .field("enrich_max_chars", &self.enrich_max_chars)
             .field("max_inline_sources", &self.max_inline_sources)
             .field("response_max_chars", &self.response_max_chars)
+            .field("used_sources_only", &self.used_sources_only)
+            .field("reasoning_effort", &self.reasoning_effort)
             .field("config_file_path", &self.config_file_path)
             .field("config_file_state", &self.config_file_state)
             .finish()
@@ -170,6 +178,7 @@ struct ConfigFile {
     grok_auth_mode: Option<String>,
     grok_auth_file: Option<String>,
     grok_model: Option<String>,
+    grok_session_id: Option<String>,
     web_search_enabled: Option<bool>,
     x_search_enabled: Option<bool>,
     tavily_api_url: Option<String>,
@@ -201,6 +210,8 @@ struct ConfigFile {
     enrich_max_chars: Option<usize>,
     max_inline_sources: Option<usize>,
     response_max_chars: Option<usize>,
+    used_sources_only: Option<bool>,
+    reasoning_effort: Option<String>,
 }
 
 impl ConfigFile {
@@ -218,6 +229,7 @@ impl ConfigFile {
         insert("GROK_SEARCH_AUTH_MODE", self.grok_auth_mode);
         insert("GROK_SEARCH_AUTH_FILE", self.grok_auth_file);
         insert("GROK_SEARCH_MODEL", self.grok_model);
+        insert("GROK_SEARCH_SESSION_ID", self.grok_session_id);
         insert(
             "GROK_SEARCH_WEB_SEARCH",
             self.web_search_enabled.map(|b| b.to_string()),
@@ -297,6 +309,11 @@ impl ConfigFile {
             "GROK_SEARCH_RESPONSE_MAX_CHARS",
             self.response_max_chars.map(|n| n.to_string()),
         );
+        insert(
+            "GROK_SEARCH_USED_SOURCES_ONLY",
+            self.used_sources_only.map(|b| b.to_string()),
+        );
+        insert("GROK_SEARCH_REASONING_EFFORT", self.reasoning_effort);
         out
     }
 }
@@ -360,6 +377,10 @@ impl Config {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             grok_model: get(&map, "GROK_SEARCH_MODEL", "grok-4-1-fast-reasoning"),
+            grok_session_id: map
+                .get("GROK_SEARCH_SESSION_ID")
+                .map(|value| value.trim_matches(' ').to_string())
+                .filter(|value| !value.is_empty()),
             web_search_enabled: bool_value(&map, "GROK_SEARCH_WEB_SEARCH", true),
             x_search_enabled: bool_value(&map, "GROK_SEARCH_X_SEARCH", false),
             tavily_api_url: normalize_plain_base(&get(
@@ -414,7 +435,7 @@ impl Config {
             fallback_sources: usize_value(&map, "GROK_SEARCH_FALLBACK_SOURCES", 5),
             fetch_max_chars: optional_positive_usize(&map, "GROK_SEARCH_FETCH_MAX_CHARS"),
             cache_size: usize_value(&map, "GROK_SEARCH_CACHE_SIZE", 256),
-            timeout: Duration::from_secs(u64_value(&map, "GROK_SEARCH_TIMEOUT_SECONDS", 60)),
+            timeout: Duration::from_secs(u64_value(&map, "GROK_SEARCH_TIMEOUT_SECONDS", 45)),
             openai_compatible_api_url: map
                 .get("OPENAI_COMPATIBLE_API_URL")
                 .cloned()
@@ -435,6 +456,8 @@ impl Config {
             enrich_max_chars: usize_value(&map, "GROK_SEARCH_ENRICH_MAX_CHARS", 15000),
             max_inline_sources: usize_value(&map, "GROK_SEARCH_MAX_INLINE_SOURCES", 5),
             response_max_chars: usize_value(&map, "GROK_SEARCH_RESPONSE_MAX_CHARS", 45_000),
+            used_sources_only: bool_value(&map, "GROK_SEARCH_USED_SOURCES_ONLY", false),
+            reasoning_effort: reasoning_effort_value(&map, "GROK_SEARCH_REASONING_EFFORT"),
             // This is the environment-only constructor; no file was consulted.
             // `load_from` overwrites both after merging one in.
             config_file_path: None,
@@ -454,7 +477,7 @@ impl Config {
 
     pub fn redacted_diagnostics(&self) -> String {
         format!(
-            "grok_api_url={} grok_api_key={} grok_auth_mode={:?} grok_auth_file={} grok_model={} web_search_enabled={} x_search_enabled={} tavily_api_key={} firecrawl_api_key={} tinyfish_api_key={} exa_api_key={} default_extra_sources={} fallback_sources={} timeout_seconds={} github_token={}",
+            "grok_api_url={} grok_api_key={} grok_auth_mode={:?} grok_auth_file={} grok_model={} reasoning_effort={} web_search_enabled={} x_search_enabled={} tavily_api_key={} firecrawl_api_key={} tinyfish_api_key={} exa_api_key={} default_extra_sources={} fallback_sources={} timeout_seconds={} github_token={}",
             self.grok_api_url,
             redact(self.grok_api_key.as_deref()),
             self.grok_auth_mode,
@@ -463,6 +486,7 @@ impl Config {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "default".to_string()),
             self.grok_model,
+            self.reasoning_effort.as_deref().unwrap_or("unset"),
             self.web_search_enabled,
             self.x_search_enabled,
             redact(self.tavily_api_key.as_deref()),
@@ -594,6 +618,8 @@ pub const CONFIG_TEMPLATE: &str = r#"# grok-search-rs global configuration
 
 # ── Common knobs ──────────────────────────────────────────────
 # grok_model         = "grok-4-1-fast-reasoning"
+# grok_session_id    = "my-conversation" # Optional x-opencode-session header
+# reasoning_effort   = "high"         # low|medium|high|xhigh (omit = provider default)
 # x_search_enabled   = false          # Grok X/Twitter search tool
 # firecrawl_api_key  = "fc-..."       # Optional fetch fallback   https://firecrawl.dev
 # tinyfish_api_key   = "tf-..."       # Optional free search/fetch  https://tinyfish.ai
@@ -631,7 +657,7 @@ pub const CONFIG_TEMPLATE: &str = r#"# grok-search-rs global configuration
 # fallback_sources      = 5
 # fetch_max_chars       = 200000      # per-request char cap on web_fetch
 # cache_size            = 256
-# timeout_seconds       = 60
+# timeout_seconds       = 45
 # source_max_answers    = 5          # max answers rendered per StackExchange question
 # source_max_comments   = 30         # max comments per accepted answer
 # github_token          = "ghp_..."  # GitHub token (optional; anon = 60 req/hr)
@@ -639,6 +665,7 @@ pub const CONFIG_TEMPLATE: &str = r#"# grok-search-rs global configuration
 # enrich_max_chars      = 15000      # per-source inline content char cap
 # max_inline_sources    = 5          # max sources carrying inline content per response
 # response_max_chars    = 45000      # whole-response char budget (answer + inline content); kept below the MCP client token ceiling (default ~25k tokens) after JSON serialization
+# used_sources_only     = false      # web_search lists only cited/opened + supplemental sources; the rest via get_sources
 "#;
 
 /// Read and parse the config file, reporting what happened alongside whatever
@@ -659,13 +686,45 @@ fn read_config_file(path: &Path) -> (HashMap<String, String>, ConfigFileState) {
         Err(err) => {
             // Kept for anyone running the binary directly; the recorded state
             // is what reaches an MCP client.
+            let detail = safe_toml_error(&body, &err);
             eprintln!(
                 "grok-search-rs: ignoring malformed config {}: {}",
                 path.display(),
-                err
+                detail
             );
-            (HashMap::new(), ConfigFileState::Rejected(err.to_string()))
+            (HashMap::new(), ConfigFileState::Rejected(detail))
         }
+    }
+}
+
+/// TOML's Display includes the source line, and message() can include values
+/// or unknown field names. Emit only fixed categories and source coordinates.
+fn safe_toml_error(body: &str, error: &toml::de::Error) -> String {
+    let message = error.message();
+    let category = if message.starts_with("unknown field") {
+        "unknown configuration field"
+    } else if message.starts_with("duplicate field") {
+        "duplicate configuration field"
+    } else if message.starts_with("missing field") {
+        "missing required configuration field"
+    } else if message.starts_with("invalid type") {
+        "invalid configuration value type"
+    } else if message.starts_with("invalid value") {
+        "invalid configuration value"
+    } else {
+        "invalid TOML syntax or configuration value"
+    };
+    if let Some(span) = error.span() {
+        let mut offset = span.start.min(body.len());
+        while !body.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let prefix = &body[..offset];
+        let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        format!("{category} at line {line}, column {column}")
+    } else {
+        category.to_string()
     }
 }
 
@@ -755,6 +814,31 @@ fn auth_mode_value(map: &HashMap<String, String>) -> AuthMode {
             AuthMode::ApiKey
         }
         _ => AuthMode::ApiKey,
+    }
+}
+
+/// Parse and normalize a reasoning-effort setting.
+/// Accepted: `low` | `medium` | `high` | `xhigh` (case-insensitive).
+/// Blank/absent → `None` (omit the field; provider default applies).
+/// Unknown values warn and fall back to `None`.
+fn reasoning_effort_value(map: &HashMap<String, String>, key: &str) -> Option<String> {
+    let raw = map.get(key)?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    parse_reasoning_effort(raw).or_else(|| {
+        eprintln!("unknown {key}=\"{raw}\"; ignoring. Valid values: low, medium, high, xhigh.");
+        None
+    })
+}
+
+/// Normalize a free-form reasoning-effort string. Returns `None` for blank or
+/// unrecognized values (caller decides whether to warn).
+pub fn parse_reasoning_effort(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "low" | "medium" | "high" | "xhigh" => Some(value),
+        _ => None,
     }
 }
 
