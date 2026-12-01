@@ -506,3 +506,25 @@ fn keeps_completed_opened_pages_after_structured_entries() {
         .iter()
         .all(|s| s.evidence.as_deref() == Some("opened")));
 }
+
+#[test]
+fn positioned_single_object_annotation_is_ranked_and_labelled_cited() {
+    let raw = serde_json::json!({
+        "output": [{
+            "type": "message",
+            "content": [{
+                "type": "output_text",
+                "text": "Cited answer.",
+                "annotations": {
+                    "type": "url_citation",
+                    "url": "https://example.com/cited",
+                    "start_index": 0,
+                    "end_index": 5
+                }
+            }]
+        }]
+    });
+    let parsed = parse_grok_responses(&raw).expect("parsed");
+    assert_eq!(parsed.sources.len(), 1);
+    assert_eq!(parsed.sources[0].evidence.as_deref(), Some("cited"));
+}

@@ -18,7 +18,7 @@ fn config_reads_grok_search_responses_defaults() {
     assert!(cfg.tavily_enabled);
     assert_eq!(cfg.default_extra_sources, 3);
     assert_eq!(cfg.fallback_sources, 5);
-    assert_eq!(cfg.timeout.as_secs(), 60);
+    assert_eq!(cfg.timeout.as_secs(), 45);
     assert_eq!(cfg.grok_auth_mode, AuthMode::ApiKey);
     assert_eq!(cfg.reasoning_effort, None);
 }
@@ -219,7 +219,7 @@ fn invalid_source_counts_fall_back_to_safe_defaults() {
 
     assert_eq!(cfg.default_extra_sources, 3);
     assert_eq!(cfg.fallback_sources, 5);
-    assert_eq!(cfg.timeout.as_secs(), 60);
+    assert_eq!(cfg.timeout.as_secs(), 45);
 }
 
 #[test]
@@ -393,7 +393,7 @@ fn fresh_template_does_not_override_defaults_or_supply_credentials() {
     assert_eq!(cfg.default_extra_sources, 3);
     assert_eq!(cfg.fallback_sources, 5);
     assert_eq!(cfg.cache_size, 256);
-    assert_eq!(cfg.timeout.as_secs(), 60);
+    assert_eq!(cfg.timeout.as_secs(), 45);
     assert!(cfg.web_search_enabled);
     assert!(!cfg.x_search_enabled);
     assert!(cfg.tavily_enabled);
@@ -614,7 +614,8 @@ fn a_rejected_config_file_is_recorded_with_its_reason() {
     assert_eq!(cfg.config_file_path.as_deref(), Some(path.as_path()));
     match &cfg.config_file_state {
         ConfigFileState::Rejected(detail) => {
-            assert!(detail.contains("not_a_real_key"), "{detail}")
+            assert!(detail.contains("unknown configuration field"), "{detail}");
+            assert!(detail.contains("line 2"), "{detail}")
         }
         other => panic!("expected a rejected file, got {other:?}"),
     }
@@ -645,4 +646,52 @@ fn a_good_config_file_is_recorded_as_loaded() {
 
     assert_eq!(cfg.config_file_state, ConfigFileState::Loaded);
     assert_eq!(cfg.grok_api_key.as_deref(), Some("xai-good"));
+}
+
+#[test]
+fn rejected_config_never_echoes_sensitive_toml_in_state_or_stderr() {
+    for body in [
+        "grok_session_id = \"fictional-session-marker\" trailing\n",
+        "grok_session_id = 918273645\n",
+        "grok_session_id = [\"fictional-session-marker\"]\n",
+        "grok_api_key = \"fictional-key-marker\" trailing\n",
+        "fictional-field-marker = 1\n",
+    ] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, body).unwrap();
+        let cfg = Config::load_from([("GROK_SEARCH_CONFIG", path.to_string_lossy().to_string())]);
+        let detail = cfg.config_file_state.detail().expect("rejected config");
+        assert!(
+            detail.contains("line 1") && detail.contains("column"),
+            "{detail}"
+        );
+        for marker in [
+            "fictional-session-marker",
+            "918273645",
+            "fictional-key-marker",
+            "fictional-field-marker",
+        ] {
+            assert!(
+                !format!("{cfg:?}").contains(marker),
+                "config diagnostic leaked {marker}"
+            );
+        }
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_grok-search-rs"))
+            .env_clear()
+            .env("GROK_SEARCH_CONFIG", &path)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run binary with rejected config");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("ignoring malformed config"), "{stderr}");
+        for marker in [
+            "fictional-session-marker",
+            "918273645",
+            "fictional-key-marker",
+            "fictional-field-marker",
+        ] {
+            assert!(!stderr.contains(marker), "stderr leaked {marker}");
+        }
+    }
 }

@@ -377,3 +377,43 @@ fn provider_request_model_overrides_self_model() {
     assert_eq!(payload["model"], "grok-4-1-fast-reasoning");
     let _ = fake_provider_search; // silence dead_code if ever orphaned
 }
+
+#[test]
+fn client_search_tool_call_has_a_specific_diagnostic() {
+    let raw = serde_json::json!({"choices":[{"finish_reason":"tool_calls","message":{
+        "content":null,"tool_calls":[{"id":"call_1","type":"function","function":{
+            "name":"plugin_web_search","arguments":"{\"query_key\":\"test\"}"}}]
+    }}]});
+    let error = grok_search_rs::adapters::chat_completions_response::parse_chat_completions(&raw)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("client-side search tool execution"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("plugin_web_search"));
+    assert_ne!(error.code(), -32700);
+}
+
+#[test]
+fn final_answers_and_unrelated_tools_keep_existing_parser_behavior() {
+    use grok_search_rs::adapters::chat_completions_response::parse_chat_completions;
+    let mut raw = serde_json::json!({"choices":[{"finish_reason":"tool_calls","message":{
+        "content":null,"tool_calls":[{"type":"function","function":{"name":"delete_file","arguments":"{}"}}]
+    }}]});
+    assert!(matches!(
+        parse_chat_completions(&raw),
+        Err(grok_search_rs::error::GrokSearchError::Parse(_))
+    ));
+    raw["choices"][0]["message"]["tool_calls"][0]["function"]["name"] =
+        serde_json::json!("web_search");
+    raw["choices"][0]["message"]["content"] = serde_json::json!("final answer");
+    assert_eq!(
+        parse_chat_completions(&raw).unwrap().content,
+        "final answer"
+    );
+    raw["choices"][0]["message"]["content"] = serde_json::Value::Null;
+    raw["citations"] = serde_json::json!(["https://example.com"]);
+    assert_eq!(parse_chat_completions(&raw).unwrap().sources.len(), 1);
+}

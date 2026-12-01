@@ -22,6 +22,13 @@ use crate::providers::tinyfish::TinyfishProvider;
 #[async_trait]
 pub trait AiProvider: Send + Sync {
     async fn search(&self, request: &SearchRequest) -> Result<SearchResponse>;
+    async fn search_with_deadline(
+        &self,
+        request: &SearchRequest,
+        _deadline: tokio::time::Instant,
+    ) -> Result<SearchResponse> {
+        self.search(request).await
+    }
 }
 
 #[async_trait]
@@ -41,12 +48,29 @@ impl AiProvider for GrokResponsesProvider {
     async fn search(&self, request: &SearchRequest) -> Result<SearchResponse> {
         GrokResponsesProvider::search(self, request).await
     }
+    async fn search_with_deadline(
+        &self,
+        request: &SearchRequest,
+        deadline: tokio::time::Instant,
+    ) -> Result<SearchResponse> {
+        GrokResponsesProvider::search_with_deadline(self, request, deadline).await
+    }
 }
 
 #[async_trait]
 impl AiProvider for crate::providers::openai_compatible::OpenAICompatProvider {
     async fn search(&self, request: &SearchRequest) -> Result<SearchResponse> {
         crate::providers::openai_compatible::OpenAICompatProvider::search(self, request).await
+    }
+    async fn search_with_deadline(
+        &self,
+        request: &SearchRequest,
+        deadline: tokio::time::Instant,
+    ) -> Result<SearchResponse> {
+        crate::providers::openai_compatible::OpenAICompatProvider::search_with_deadline(
+            self, request, deadline,
+        )
+        .await
     }
 }
 
@@ -440,13 +464,16 @@ fn build_providers_with_grok(
                         Arc::new(OAuthCredential::new(http.clone(), auth_path))
                     }
                 };
-            Arc::new(GrokResponsesProvider::with_credential_client(
-                grok_http.clone(),
-                config.grok_api_url.clone(),
-                credential,
-                config.web_search_enabled,
-                config.x_search_enabled,
-            ))
+            Arc::new(
+                GrokResponsesProvider::with_credential_client(
+                    grok_http.clone(),
+                    config.grok_api_url.clone(),
+                    credential,
+                    config.web_search_enabled,
+                    config.x_search_enabled,
+                )
+                .with_session_id(config.grok_session_id.as_deref())?,
+            )
         }
         Transport::ChatCompletions => {
             let url = config
@@ -473,7 +500,8 @@ fn build_providers_with_grok(
                     key,
                     model,
                     config.web_search_enabled,
-                ),
+                )
+                .with_session_id(config.grok_session_id.as_deref())?,
             )
         }
     };
@@ -497,7 +525,9 @@ fn build_providers_with_grok(
 /// unchanged. The gateway URL is part of the hash material: with arbitrary
 /// public gateways two tenants on different gateways may present the same
 /// opaque key string, and they must not share a cache namespace. Uses a
-/// SHA-256 prefix — never any fragment of the raw key.
+/// SHA-256 prefix — never any fragment of the raw key. Explicit upstream
+/// conversation IDs also partition the namespace; continuation calls must use
+/// the same ID as the original search.
 fn tenant_tag(config: &Config) -> String {
     let key = config
         .grok_api_key
@@ -507,7 +537,12 @@ fn tenant_tag(config: &Config) -> String {
     if key.is_empty() {
         return "anon".to_string();
     }
-    let material = format!("{}\n{}", config.grok_api_url, key);
+    let material = format!(
+        "{}\n{}\n{}",
+        config.grok_api_url,
+        key,
+        config.grok_session_id.as_deref().unwrap_or("")
+    );
     let digest = ring::digest::digest(&ring::digest::SHA256, material.as_bytes());
     digest.as_ref()[..8]
         .iter()
@@ -811,7 +846,15 @@ impl SearchService {
         let speculative_count = effective_extra_sources.max(self.config.fallback_sources);
         let request = self.build_search_request(&input, &[]);
 
-        let grok_future = self.ai.search(&request);
+        let grok_future = async {
+            tokio::time::timeout_at(deadline, self.ai.search_with_deadline(&request, deadline))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(GrokSearchError::Timeout(
+                        "AI request deadline reached".into(),
+                    ))
+                })
+        };
         let speculative_future =
             self.fetch_raw_extra_sources(&input.query, speculative_count, &filters, deadline);
         let (grok_result, raw) = tokio::join!(grok_future, speculative_future);
@@ -828,7 +871,7 @@ impl SearchService {
                             sources: Vec::new(),
                         },
                         raw,
-                        grok_error_reason(&err),
+                        &grok_error_reason(&err),
                         include_content,
                     )
                     .await;
@@ -1379,6 +1422,7 @@ impl SearchService {
                     .unwrap_or_else(|| "unavailable".to_string()),
                 "web_search_enabled": self.config.web_search_enabled,
                 "x_search_enabled": ai_x_search_enabled,
+                "session_id_configured": self.config.grok_session_id.is_some(),
                 "reasoning_effort": self.config.reasoning_effort,
                 "reachable": grok_probe.ok,
                 "detail": grok_probe.detail,
@@ -1468,7 +1512,11 @@ impl SearchService {
             tools,
             reasoning_effort: self.config.reasoning_effort.clone(),
         };
-        match self.ai.search(&request).await {
+        let deadline = tokio::time::Instant::now() + self.config.timeout;
+        match tokio::time::timeout_at(deadline, self.ai.search_with_deadline(&request, deadline))
+            .await
+            .unwrap_or_else(|_| Err(GrokSearchError::Timeout("AI probe deadline reached".into())))
+        {
             Ok(_) => Probe::ok("grok responded"),
             Err(err) => Probe::failed(err.to_string()),
         }
@@ -2578,16 +2626,20 @@ fn fallback_label(origin: Option<&'static str>) -> String {
 }
 
 /// Maps a failed Grok call to a stable `fallback_reason` identifier. Kept at
-/// enum-variant granularity on purpose: distinguishing timeout / auth / parse
+/// enum-variant granularity on purpose, except client tool requests append
+/// their allowlisted function names. Distinguishing timeout / auth / parse
 /// from a generic provider failure is the diagnostically useful axis, while
 /// sub-parsing HTTP status codes out of `Provider(String)` would be fragile.
 /// `Provider` (and any other variant) preserves the legacy `grok_provider_error`.
-fn grok_error_reason(err: &GrokSearchError) -> &'static str {
+fn grok_error_reason(err: &GrokSearchError) -> String {
     match err {
-        GrokSearchError::Timeout(_) => "grok_timeout",
-        GrokSearchError::OAuth(_) => "grok_auth_error",
-        GrokSearchError::Parse(_) => "grok_parse_error",
-        _ => "grok_provider_error",
+        GrokSearchError::ClientSearchToolRequired(names) => {
+            format!("grok_client_tool_call_required ({names})")
+        }
+        GrokSearchError::Timeout(_) => "grok_timeout".into(),
+        GrokSearchError::OAuth(_) => "grok_auth_error".into(),
+        GrokSearchError::Parse(_) => "grok_parse_error".into(),
+        _ => "grok_provider_error".into(),
     }
 }
 
@@ -3249,8 +3301,9 @@ mod transport_dispatch_tests {
         // operator to conclude their key "wasn't configured" (issue #35).
         let mut config = Config::from_env_map([("GROK_SEARCH_API_KEY", "xai-fake")]);
         config.config_file_path = Some(std::path::PathBuf::from("/tmp/does-not-matter.toml"));
-        config.config_file_state =
-            crate::config::ConfigFileState::Rejected("unknown field `tavly_api_key`".to_string());
+        config.config_file_state = crate::config::ConfigFileState::Rejected(
+            "unknown configuration field at line 2, column 1".to_string(),
+        );
 
         let report = service_for_config(config).doctor().await;
 
@@ -3263,9 +3316,35 @@ mod transport_dispatch_tests {
             report["config_file"]["detail"]
                 .as_str()
                 .expect("a rejection carries its reason")
-                .contains("tavly_api_key"),
-            "the reason must name the offending key: {report}"
+                .contains("unknown configuration field at line 2, column 1"),
+            "the reason must identify the error category and location: {report}"
         );
+    }
+
+    #[tokio::test]
+    async fn doctor_rejected_config_does_not_echo_sensitive_values() {
+        for body in [
+            "grok_session_id = \"fictional-session-marker\" trailing\n",
+            "grok_session_id = 918273645\n",
+            "grok_session_id = [\"fictional-session-marker\"]\n",
+            "grok_api_key = \"fictional-key-marker\" trailing\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, body).unwrap();
+            let config =
+                Config::load_from([("GROK_SEARCH_CONFIG", path.to_string_lossy().to_string())]);
+            let report = service_for_config(config).doctor().await;
+            assert_eq!(report["config_file"]["state"], "rejected");
+            let report = report.to_string();
+            for marker in [
+                "fictional-session-marker",
+                "918273645",
+                "fictional-key-marker",
+            ] {
+                assert!(!report.contains(marker), "doctor leaked {marker}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -4220,6 +4299,26 @@ mod request_scope_tests {
             other.get_sources(session, 0, None).await.is_err(),
             "a different tenant must not read another tenant's cached session"
         );
+    }
+
+    #[tokio::test]
+    async fn upstream_sessions_do_not_share_cached_sources() {
+        let svc = template();
+        let config = |session: &str| {
+            Config::from_env_map([
+                ("GROK_SEARCH_API_KEY", "same-key"),
+                ("GROK_SEARCH_SESSION_ID", session),
+            ])
+        };
+        let first = svc.with_config(config("conversation-one")).unwrap();
+        first.cache.lock().await.set(
+            first.tenant_cache_key("result"),
+            Arc::new(Vec::<Source>::new()),
+        );
+        let same = svc.with_config(config("conversation-one")).unwrap();
+        assert!(same.get_sources("result", 0, None).await.is_ok());
+        let other = svc.with_config(config("conversation-two")).unwrap();
+        assert!(other.get_sources("result", 0, None).await.is_err());
     }
 
     #[test]

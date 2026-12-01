@@ -14,6 +14,8 @@ pub enum GrokSearchError {
     Provider(String),
     #[error("oauth error: {0}")]
     OAuth(String),
+    #[error("gateway requires client-side search tool execution ({0}); this transport supports server-side search only")]
+    ClientSearchToolRequired(String),
     #[error("parse error: {0}")]
     Parse(String),
 }
@@ -31,7 +33,7 @@ impl GrokSearchError {
             // -32002 (server-defined) upstream timeout
             GrokSearchError::Timeout(_) => -32002,
             // -32001 (server-defined) upstream / provider failure
-            GrokSearchError::Provider(_) => -32001,
+            GrokSearchError::Provider(_) | GrokSearchError::ClientSearchToolRequired(_) => -32001,
             // -32005 (server-defined) OAuth setup / refresh failure
             GrokSearchError::OAuth(_) => -32005,
             // -32003 (server-defined) missing config

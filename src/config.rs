@@ -23,6 +23,8 @@ pub struct Config {
     pub grok_auth_mode: AuthMode,
     pub grok_auth_file: Option<PathBuf>,
     pub grok_model: String,
+    /// Explicit upstream conversation ID; never printed in diagnostics.
+    pub grok_session_id: Option<String>,
     pub web_search_enabled: bool,
     pub x_search_enabled: bool,
     pub tavily_api_url: String,
@@ -122,6 +124,7 @@ impl std::fmt::Debug for Config {
             .field("grok_auth_mode", &self.grok_auth_mode)
             .field("grok_auth_file", &self.grok_auth_file)
             .field("grok_model", &self.grok_model)
+            .field("grok_session_id", &mask(&self.grok_session_id))
             .field("web_search_enabled", &self.web_search_enabled)
             .field("x_search_enabled", &self.x_search_enabled)
             .field("tavily_api_url", &self.tavily_api_url)
@@ -175,6 +178,7 @@ struct ConfigFile {
     grok_auth_mode: Option<String>,
     grok_auth_file: Option<String>,
     grok_model: Option<String>,
+    grok_session_id: Option<String>,
     web_search_enabled: Option<bool>,
     x_search_enabled: Option<bool>,
     tavily_api_url: Option<String>,
@@ -225,6 +229,7 @@ impl ConfigFile {
         insert("GROK_SEARCH_AUTH_MODE", self.grok_auth_mode);
         insert("GROK_SEARCH_AUTH_FILE", self.grok_auth_file);
         insert("GROK_SEARCH_MODEL", self.grok_model);
+        insert("GROK_SEARCH_SESSION_ID", self.grok_session_id);
         insert(
             "GROK_SEARCH_WEB_SEARCH",
             self.web_search_enabled.map(|b| b.to_string()),
@@ -372,6 +377,10 @@ impl Config {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             grok_model: get(&map, "GROK_SEARCH_MODEL", "grok-4-1-fast-reasoning"),
+            grok_session_id: map
+                .get("GROK_SEARCH_SESSION_ID")
+                .map(|value| value.trim_matches(' ').to_string())
+                .filter(|value| !value.is_empty()),
             web_search_enabled: bool_value(&map, "GROK_SEARCH_WEB_SEARCH", true),
             x_search_enabled: bool_value(&map, "GROK_SEARCH_X_SEARCH", false),
             tavily_api_url: normalize_plain_base(&get(
@@ -426,7 +435,7 @@ impl Config {
             fallback_sources: usize_value(&map, "GROK_SEARCH_FALLBACK_SOURCES", 5),
             fetch_max_chars: optional_positive_usize(&map, "GROK_SEARCH_FETCH_MAX_CHARS"),
             cache_size: usize_value(&map, "GROK_SEARCH_CACHE_SIZE", 256),
-            timeout: Duration::from_secs(u64_value(&map, "GROK_SEARCH_TIMEOUT_SECONDS", 60)),
+            timeout: Duration::from_secs(u64_value(&map, "GROK_SEARCH_TIMEOUT_SECONDS", 45)),
             openai_compatible_api_url: map
                 .get("OPENAI_COMPATIBLE_API_URL")
                 .cloned()
@@ -609,6 +618,7 @@ pub const CONFIG_TEMPLATE: &str = r#"# grok-search-rs global configuration
 
 # ── Common knobs ──────────────────────────────────────────────
 # grok_model         = "grok-4-1-fast-reasoning"
+# grok_session_id    = "my-conversation" # Optional x-opencode-session header
 # reasoning_effort   = "high"         # low|medium|high|xhigh (omit = provider default)
 # x_search_enabled   = false          # Grok X/Twitter search tool
 # firecrawl_api_key  = "fc-..."       # Optional fetch fallback   https://firecrawl.dev
@@ -647,7 +657,7 @@ pub const CONFIG_TEMPLATE: &str = r#"# grok-search-rs global configuration
 # fallback_sources      = 5
 # fetch_max_chars       = 200000      # per-request char cap on web_fetch
 # cache_size            = 256
-# timeout_seconds       = 60
+# timeout_seconds       = 45
 # source_max_answers    = 5          # max answers rendered per StackExchange question
 # source_max_comments   = 30         # max comments per accepted answer
 # github_token          = "ghp_..."  # GitHub token (optional; anon = 60 req/hr)
@@ -676,13 +686,45 @@ fn read_config_file(path: &Path) -> (HashMap<String, String>, ConfigFileState) {
         Err(err) => {
             // Kept for anyone running the binary directly; the recorded state
             // is what reaches an MCP client.
+            let detail = safe_toml_error(&body, &err);
             eprintln!(
                 "grok-search-rs: ignoring malformed config {}: {}",
                 path.display(),
-                err
+                detail
             );
-            (HashMap::new(), ConfigFileState::Rejected(err.to_string()))
+            (HashMap::new(), ConfigFileState::Rejected(detail))
         }
+    }
+}
+
+/// TOML's Display includes the source line, and message() can include values
+/// or unknown field names. Emit only fixed categories and source coordinates.
+fn safe_toml_error(body: &str, error: &toml::de::Error) -> String {
+    let message = error.message();
+    let category = if message.starts_with("unknown field") {
+        "unknown configuration field"
+    } else if message.starts_with("duplicate field") {
+        "duplicate configuration field"
+    } else if message.starts_with("missing field") {
+        "missing required configuration field"
+    } else if message.starts_with("invalid type") {
+        "invalid configuration value type"
+    } else if message.starts_with("invalid value") {
+        "invalid configuration value"
+    } else {
+        "invalid TOML syntax or configuration value"
+    };
+    if let Some(span) = error.span() {
+        let mut offset = span.start.min(body.len());
+        while !body.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let prefix = &body[..offset];
+        let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        format!("{category} at line {line}, column {column}")
+    } else {
+        category.to_string()
     }
 }
 

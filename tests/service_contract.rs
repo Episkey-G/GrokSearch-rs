@@ -1246,3 +1246,70 @@ async fn web_search_speculation_serves_enrichment_with_one_source_call() {
         .iter()
         .any(|s| s.provider == "tavily_enrichment"));
 }
+
+struct HangingAi;
+#[async_trait]
+impl AiProvider for HangingAi {
+    async fn search(&self, _: &SearchRequest) -> Result<SearchResponse> {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        Err(GrokSearchError::Provider("too late".into()))
+    }
+}
+
+#[tokio::test]
+async fn ai_is_cut_at_global_deadline_and_ready_sources_survive() {
+    let service = SearchService::fake_custom(
+        Some(Arc::new(HangingAi)),
+        Arc::new(CountingSourceProvider::default()),
+        None,
+        [("GROK_SEARCH_TIMEOUT_SECONDS", "1")],
+    );
+    let output = tokio::time::timeout(
+        std::time::Duration::from_millis(1300),
+        service.web_search(WebSearchInput {
+            query: "query".into(),
+            include_content: Some(false),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("global deadline must end the AI call")
+    .expect("ready sources survive");
+    assert_eq!(output.fallback_reason.as_deref(), Some("grok_timeout"));
+    assert!(!output.sources.is_empty());
+}
+
+struct ClientToolAi;
+#[async_trait]
+impl AiProvider for ClientToolAi {
+    async fn search(&self, _: &SearchRequest) -> Result<SearchResponse> {
+        grok_search_rs::adapters::chat_completions_response::parse_chat_completions(
+            &serde_json::json!({
+                "choices":[{"finish_reason":"tool_calls", "message":{"content":null,"tool_calls":[{
+                    "type":"function", "function":{"name":"plugin_web_search","arguments":"{}"}
+                }]}}]
+            }),
+        )
+    }
+}
+#[tokio::test]
+async fn search_tool_diagnostic_reaches_fallback_output() {
+    let service = SearchService::fake_custom(
+        Some(Arc::new(ClientToolAi)),
+        Arc::new(CountingSourceProvider::default()),
+        None,
+        [] as [(&str, &str); 0],
+    );
+    let output = service
+        .web_search(WebSearchInput {
+            query: "query".into(),
+            include_content: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        output.fallback_reason.as_deref(),
+        Some("grok_client_tool_call_required (plugin_web_search)")
+    );
+}

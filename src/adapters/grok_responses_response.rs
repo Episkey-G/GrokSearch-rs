@@ -96,7 +96,11 @@ fn collect_output_item(
                 // A `url_citation` whose span covers text is one the answer
                 // cites; zero-width (0..0) ones only list what the search
                 // encountered.
-                for annotation in annotations.as_array().into_iter().flatten() {
+                // Match source collection's accepted array and single-object shapes.
+                let annotations = annotations
+                    .as_array()
+                    .map_or(std::slice::from_ref(annotations), Vec::as_slice);
+                for annotation in annotations {
                     let index = |key| annotation.get(key).and_then(Value::as_u64).unwrap_or(0);
                     if index("end_index") > index("start_index") {
                         collect_one_source(annotation, cited);

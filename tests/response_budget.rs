@@ -633,3 +633,49 @@ async fn reasoning_effort_tool_argument_overrides_default_without_leaking_to_nex
         [Some("low".into()), Some("high".into())]
     );
 }
+
+struct SingleAnnotationAiProvider;
+
+#[async_trait]
+impl AiProvider for SingleAnnotationAiProvider {
+    async fn search(&self, _request: &SearchRequest) -> Result<SearchResponse> {
+        grok_search_rs::adapters::grok_responses_response::parse_grok_responses(
+            &serde_json::json!({
+                "output": [{"type": "message", "content": [{
+                    "text": "Cited answer.",
+                    "annotations": {"type":"url_citation", "url":"https://example.com/cited", "start_index":0, "end_index":5}
+                }]}]
+            }),
+        )
+    }
+}
+
+#[tokio::test]
+async fn used_only_retains_positioned_single_object_annotation() {
+    let service = SearchService::fake_custom(
+        Some(std::sync::Arc::new(SingleAnnotationAiProvider)),
+        std::sync::Arc::new(FixedLenFetchProvider { len: 50 }),
+        None,
+        [
+            ("GROK_SEARCH_USED_SOURCES_ONLY", "true"),
+            ("GROK_SEARCH_EXTRA_SOURCES", "0"),
+        ],
+    );
+    let output = service
+        .web_search(WebSearchInput {
+            query: "q".into(),
+            response_format: Some("concise".into()),
+            ..Default::default()
+        })
+        .await
+        .expect("search output");
+    assert_eq!(output.sources.len(), 1);
+    assert_eq!(output.sources[0].url, "https://example.com/cited");
+    assert_eq!(output.sources[0].evidence.as_deref(), Some("cited"));
+    assert_eq!(output.sources_count, 1);
+    let cached = service
+        .get_sources(&output.session_id, 0, None)
+        .await
+        .expect("cache");
+    assert_eq!(cached.sources, output.sources);
+}

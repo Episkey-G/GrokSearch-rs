@@ -56,6 +56,7 @@ const HTTP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18"];
 /// server-side key can never leak into a tenant's request.
 const SECRET_ENV_KEYS: &[&str] = &[
     "GROK_SEARCH_API_KEY",
+    "GROK_SEARCH_SESSION_ID",
     "TAVILY_API_KEY",
     "FIRECRAWL_API_KEY",
     "TINYFISH_API_KEY",
@@ -72,6 +73,7 @@ const SECRET_ENV_KEYS: &[&str] = &[
 /// case-insensitive basis (axum lowercases header names).
 const HEADER_TO_ENV: &[(&str, &str)] = &[
     ("x-grok-api-key", "GROK_SEARCH_API_KEY"),
+    ("x-grok-session-id", "GROK_SEARCH_SESSION_ID"),
     ("x-tavily-api-key", "TAVILY_API_KEY"),
     ("x-firecrawl-api-key", "FIRECRAWL_API_KEY"),
     ("x-tinyfish-api-key", "TINYFISH_API_KEY"),
@@ -705,6 +707,30 @@ mod tests {
     }
 
     #[test]
+    fn session_id_is_only_taken_from_the_current_http_caller() {
+        let mut operator = base();
+        operator.insert("GROK_SEARCH_SESSION_ID".into(), "operator-session".into());
+        let sanitized = strip_secrets(operator);
+        assert_eq!(
+            request_config(&sanitized, &headers(&[]), None).grok_session_id,
+            None
+        );
+        for session in ["caller-one", "caller-two"] {
+            let config = request_config(
+                &sanitized,
+                &headers(&[("X-Grok-Session-Id", session)]),
+                None,
+            );
+            assert_eq!(config.grok_session_id.as_deref(), Some(session));
+        }
+        assert_eq!(
+            request_config(&sanitized, &headers(&[("X-Grok-Session-Id", "  ")]), None)
+                .grok_session_id,
+            None
+        );
+    }
+
+    #[test]
     fn request_config_overlays_header_keys() {
         let cfg = request_config(
             &base(),
@@ -734,6 +760,26 @@ mod tests {
             let cfg = request_config(&env, &headers(&[("X-Grok-Reasoning-Effort", value)]), None);
             assert_eq!(cfg.reasoning_effort.as_deref(), Some("high"));
         }
+    }
+
+    #[tokio::test]
+    async fn request_config_preserves_byok_key_ring_without_operator_credentials() {
+        use crate::credentials::{CredentialProvider, StaticApiKeyCredential};
+        let mut env = base();
+        env.insert("GROK_SEARCH_API_KEY".into(), "operator-secret".into());
+        let sanitized = strip_secrets(env);
+        let config = request_config(
+            &sanitized,
+            &headers(&[("X-Grok-Api-Key", "caller-a; caller-b")]),
+            None,
+        );
+        let credential = StaticApiKeyCredential::new(config.grok_api_key.unwrap());
+        assert_eq!(credential.credential_count(), 2);
+        assert_eq!(credential.bearer_token_at(0).await.unwrap(), "caller-a");
+        assert_eq!(credential.bearer_token_at(1).await.unwrap(), "caller-b");
+        assert!(request_config(&sanitized, &headers(&[]), None)
+            .grok_api_key
+            .is_none());
     }
 
     #[test]

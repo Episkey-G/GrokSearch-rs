@@ -196,3 +196,16 @@ async fn single_key_exhausts_without_retry() {
 
     assert_eq!(auth_log.lock().expect("auth log lock").len(), 1);
 }
+
+#[tokio::test]
+async fn mixed_delimiters_produce_individual_keys_on_the_wire() {
+    let (base, auth_log) = spawn_mock_server(vec![(401, "{}"), (403, "{}"), (200, OK_BODY)]);
+    let provider = provider_for(&base, " key-a，key-b；\nkey-c ");
+    provider
+        .search("rust", 3, &SearchFilters::default())
+        .await
+        .expect("third key succeeds");
+    let mut log = auth_log.lock().unwrap().clone();
+    log.sort();
+    assert_eq!(log, ["Bearer key-a", "Bearer key-b", "Bearer key-c"]);
+}

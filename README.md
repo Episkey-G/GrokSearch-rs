@@ -118,6 +118,7 @@ The MCP **transport** decides how config reaches the server — same values, dif
 | Grok API key | `GROK_SEARCH_API_KEY` | `X-Grok-Api-Key` |
 | Grok gateway URL | `GROK_SEARCH_URL` | `X-Grok-Base-Url` |
 | Grok model | `GROK_SEARCH_MODEL` | `X-Grok-Model` |
+| Upstream conversation ID | `GROK_SEARCH_SESSION_ID` | `X-Grok-Session-Id` |
 | Grok reasoning effort | `GROK_SEARCH_REASONING_EFFORT` | `X-Grok-Reasoning-Effort` |
 | Tavily API key | `TAVILY_API_KEY` | `X-Tavily-Api-Key` |
 | Firecrawl API key | `FIRECRAWL_API_KEY` | `X-Firecrawl-Api-Key` |
@@ -194,7 +195,7 @@ Notes:
 | `EXA_API_KEY` | unset | Enables Exa (semantic search, native filters) in the chain. |
 | `GROK_SEARCH_SOURCE_PROVIDERS` | unset | Explicit chain order, e.g. `tinyfish,tavily,firecrawl`. Unset = canonical order `tavily, exa, tinyfish, firecrawl` over configured providers. |
 | `GROK_SEARCH_CACHE_SIZE` | `256` | Max cached `web_search` sessions. |
-| `GROK_SEARCH_TIMEOUT_SECONDS` | `60` | HTTP timeout for all upstreams. |
+| `GROK_SEARCH_TIMEOUT_SECONDS` | `45` | Total request deadline, shared by upstream retries, source retrieval, and enrichment. |
 | `GROK_SEARCH_FETCH_MAX_CHARS` | unset | Default char cap on `web_fetch`. |
 | `GROK_SEARCH_MAX_INLINE_SOURCES` | `5` | Max `web_search` sources carrying inline content; the rest are metadata‑only. |
 | `GROK_SEARCH_RESPONSE_MAX_CHARS` | `45000` | Whole‑response char budget for `web_search`; over‑budget output is truncated tail‑first with `truncated: true`. Sized to keep the serialized result under the MCP client token ceiling (Claude Code default `MAX_MCP_OUTPUT_TOKENS=25000`). |

@@ -65,6 +65,24 @@ pub fn parse_chat_completions(raw: &Value) -> Result<SearchResponse> {
     rank_used_first(&mut sources, &cited, &[]);
 
     if content.is_empty() && sources.is_empty() {
+        if raw
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            == Some("tool_calls")
+        {
+            let names: Vec<&str> = raw
+                .pointer("/choices/0/message/tool_calls")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|call| call.get("type").and_then(Value::as_str) == Some("function"))
+                .filter_map(|call| call.pointer("/function/name").and_then(Value::as_str))
+                .filter(|name| matches!(*name, "web_search" | "plugin_web_search" | "search_web"))
+                .collect();
+            if !names.is_empty() {
+                return Err(GrokSearchError::ClientSearchToolRequired(names.join(", ")));
+            }
+        }
         return Err(GrokSearchError::Parse(
             "chat/completions response is empty and has no sources".to_string(),
         ));
