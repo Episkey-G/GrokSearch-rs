@@ -14,11 +14,18 @@ pub struct WebSearchInput {
     pub include_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_domains: Vec<String>,
+    /// Exa result category (`"publication"`, `"news"`, …). Only Exa can
+    /// honor it, so a categorized request is served by Exa or by nothing.
+    pub category: Option<String>,
     pub include_content: Option<bool>,
     /// `"concise"` (answer + source metadata only) or `"detailed"` (inline
     /// content, subject to the response budget). When set, takes precedence
     /// over the legacy `include_content` flag.
     pub response_format: Option<String>,
+    /// Per-call reasoning intensity override: `low` | `medium` | `high` |
+    /// `xhigh`. When set, beats the server default
+    /// (`GROK_SEARCH_REASONING_EFFORT` / `X-Grok-Reasoning-Effort`).
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

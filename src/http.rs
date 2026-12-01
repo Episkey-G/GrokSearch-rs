@@ -81,6 +81,9 @@ const HEADER_TO_ENV: &[(&str, &str)] = &[
     // X-Grok-Base-Url, since model names are gateway-specific). Absent header
     // -> the operator default model.
     ("x-grok-model", "GROK_SEARCH_MODEL"),
+    // Non-secret: per-request reasoning intensity override. Absent header ->
+    // the operator default (`GROK_SEARCH_REASONING_EFFORT`) or provider default.
+    ("x-grok-reasoning-effort", "GROK_SEARCH_REASONING_EFFORT"),
 ];
 
 #[derive(Clone)]
@@ -563,6 +566,12 @@ fn request_config(
     for (header_name, env_key) in HEADER_TO_ENV {
         if let Some(value) = header_str(headers, header_name) {
             let trimmed = value.trim();
+            if *env_key == "GROK_SEARCH_REASONING_EFFORT" {
+                if let Some(effort) = crate::config::parse_reasoning_effort(trimmed) {
+                    map.insert((*env_key).to_string(), effort);
+                }
+                continue;
+            }
             if !trimmed.is_empty() {
                 map.insert((*env_key).to_string(), trimmed.to_string());
             }
@@ -703,15 +712,28 @@ mod tests {
                 ("X-Grok-Api-Key", "xai-caller"),
                 ("X-Tavily-Api-Key", "tvly-caller"),
                 ("X-Grok-Model", "grok-caller-model"),
+                ("X-Grok-Reasoning-Effort", "xhigh"),
             ]),
             None,
         );
         assert_eq!(cfg.grok_api_key.as_deref(), Some("xai-caller"));
         assert_eq!(cfg.tavily_api_key.as_deref(), Some("tvly-caller"));
         assert_eq!(cfg.grok_model, "grok-caller-model");
+        assert_eq!(cfg.reasoning_effort.as_deref(), Some("xhigh"));
         // Absent model header -> operator default survives.
         let default_cfg = request_config(&base(), &headers(&[]), None);
         assert_eq!(default_cfg.grok_model, "grok-4-1-fast-reasoning");
+        assert_eq!(default_cfg.reasoning_effort, None);
+    }
+
+    #[test]
+    fn invalid_reasoning_header_preserves_operator_default() {
+        let mut env = base();
+        env.insert("GROK_SEARCH_REASONING_EFFORT".into(), "high".into());
+        for value in ["ultra", "", " "] {
+            let cfg = request_config(&env, &headers(&[("X-Grok-Reasoning-Effort", value)]), None);
+            assert_eq!(cfg.reasoning_effort.as_deref(), Some("high"));
+        }
     }
 
     #[test]

@@ -20,6 +20,19 @@ fn config_reads_grok_search_responses_defaults() {
     assert_eq!(cfg.fallback_sources, 5);
     assert_eq!(cfg.timeout.as_secs(), 60);
     assert_eq!(cfg.grok_auth_mode, AuthMode::ApiKey);
+    assert_eq!(cfg.reasoning_effort, None);
+}
+
+#[test]
+fn config_reads_reasoning_effort() {
+    let cfg = Config::from_env_map([
+        ("GROK_SEARCH_API_KEY", "grok-test-key"),
+        ("GROK_SEARCH_REASONING_EFFORT", "XHigh"),
+    ]);
+    assert_eq!(cfg.reasoning_effort.as_deref(), Some("xhigh"));
+
+    let bad = Config::from_env_map([("GROK_SEARCH_REASONING_EFFORT", "ultra")]);
+    assert_eq!(bad.reasoning_effort, None);
 }
 
 #[test]
@@ -302,6 +315,7 @@ fallback_sources      = 9
 fetch_max_chars       = 12345
 cache_size            = 128
 timeout_seconds       = 30
+used_sources_only     = true
 "#,
     )
     .unwrap();
@@ -331,6 +345,7 @@ timeout_seconds       = 30
     assert_eq!(cfg.fetch_max_chars, Some(12345));
     assert_eq!(cfg.cache_size, 128);
     assert_eq!(cfg.timeout.as_secs(), 30);
+    assert!(cfg.used_sources_only);
 }
 
 #[test]
@@ -482,13 +497,16 @@ fn response_budget_defaults_and_env_overrides() {
     let defaults = Config::from_env_map([] as [(&str, &str); 0]);
     assert_eq!(defaults.max_inline_sources, 5);
     assert_eq!(defaults.response_max_chars, 45_000);
+    assert!(!defaults.used_sources_only);
 
     let overridden = Config::from_env_map([
         ("GROK_SEARCH_MAX_INLINE_SOURCES", "2"),
         ("GROK_SEARCH_RESPONSE_MAX_CHARS", "30000"),
+        ("GROK_SEARCH_USED_SOURCES_ONLY", "true"),
     ]);
     assert_eq!(overridden.max_inline_sources, 2);
     assert_eq!(overridden.response_max_chars, 30_000);
+    assert!(overridden.used_sources_only);
 }
 
 #[test]
