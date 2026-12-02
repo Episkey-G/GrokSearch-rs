@@ -11,7 +11,7 @@ fn config_reads_grok_search_responses_defaults() {
     ]);
 
     assert_eq!(cfg.grok_api_url, "https://api.x.ai/v1");
-    assert_eq!(cfg.grok_model, "grok-4-1-fast-reasoning");
+    assert_eq!(cfg.grok_model, "grok-4.3");
     assert!(cfg.web_search_enabled);
     assert!(!cfg.x_search_enabled);
     assert_eq!(cfg.tavily_api_url, "https://api.tavily.com");
@@ -286,7 +286,7 @@ fn missing_config_file_falls_back_to_env_and_defaults() {
     ]);
 
     assert_eq!(cfg.grok_api_key.as_deref(), Some("grok-env-key"));
-    assert_eq!(cfg.grok_model, "grok-4-1-fast-reasoning");
+    assert_eq!(cfg.grok_model, "grok-4.3");
     assert_eq!(cfg.default_extra_sources, 3);
 }
 
@@ -388,7 +388,7 @@ fn fresh_template_does_not_override_defaults_or_supply_credentials() {
         "empty template must NOT set grok_api_key (else onboarding guide gets bypassed)"
     );
     assert!(cfg.tavily_api_key.is_none());
-    assert_eq!(cfg.grok_model, "grok-4-1-fast-reasoning");
+    assert_eq!(cfg.grok_model, "grok-4.3");
     assert_eq!(cfg.grok_api_url, "https://api.x.ai/v1");
     assert_eq!(cfg.default_extra_sources, 3);
     assert_eq!(cfg.fallback_sources, 5);

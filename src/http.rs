@@ -748,7 +748,7 @@ mod tests {
         assert_eq!(cfg.reasoning_effort.as_deref(), Some("xhigh"));
         // Absent model header -> operator default survives.
         let default_cfg = request_config(&base(), &headers(&[]), None);
-        assert_eq!(default_cfg.grok_model, "grok-4-1-fast-reasoning");
+        assert_eq!(default_cfg.grok_model, "grok-4.3");
         assert_eq!(default_cfg.reasoning_effort, None);
     }
 
