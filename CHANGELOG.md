@@ -2,6 +2,24 @@
 
 All notable changes to GrokSearch-rs are documented here.
 
+## Unreleased
+
+### Fixed
+
+- **OAuth 刷新失败的诊断不再丢掉上游响应体。** `refresh_token` 把 body 读出来
+  了,却只报 `oauth_refresh_failed: upstream returned HTTP 400 Bad Request` ——
+  而 RFC 6749 把能据以行动的信息全放在 body 的 `error` / `error_description`
+  里:`invalid_grant` 意味着 refresh token 用尽、重跑 `login` 就能修;
+  `invalid_client` 意味着重跑多少次都没用。只报状态码,这两种情况长得一模一样。
+  实际代价是真的:一台机器的 refresh token 在 2026-09-23 失效后连续 69 天刷新
+  失败,每次 `web_search` 静默退到 Tavily,而诊断信息里没有任何线索能区分「重登
+  可解」还是「客户端授权废了」,只能靠对比 `last_refresh` 时间戳去猜。现在错误
+  里带上 OAuth 的错误码与描述,`invalid_grant` 额外附上重跑 `login` 的指引。
+  三条安全边界:响应体先按 store 里的 access/refresh/id token 逐一脱敏(合规的
+  服务端不会回显 token,但这段文本会进 `doctor` 输出和客户端可见的错误),再折成
+  单行并截断到 200 字符(token 端点前面挂个配置错的代理时,回来的可能是整页
+  HTML),非 JSON 的响应体按原文引用、同样受上述两条约束。
+
 ## 0.1.27 - 2026-12-02
 
 本次发布整合了五个外部贡献 PR(#38、#52、#53、#55、#56),并修掉它们相互重叠

@@ -259,7 +259,8 @@ async fn refresh_token(client: &Client, path: &Path, store: &mut TokenStore) -> 
         .map_err(|err| GrokSearchError::OAuth(format!("oauth_refresh_body_failed: {err}")))?;
     if !status.is_success() {
         return Err(GrokSearchError::OAuth(format!(
-            "oauth_refresh_failed: upstream returned HTTP {status}"
+            "oauth_refresh_failed: upstream returned HTTP {status}{}",
+            refresh_failure_detail(&body, store)
         )));
     }
     let payload = serde_json::from_str::<Value>(&body)
@@ -285,6 +286,82 @@ async fn refresh_token(client: &Client, path: &Path, store: &mut TokenStore) -> 
     }
     store.last_refresh = now_unix().to_string();
     save_token_store(path, store)
+}
+
+/// Longest body excerpt an error may carry. A misconfigured proxy in front of
+/// the token endpoint can answer with a whole HTML page; what diagnoses the
+/// failure is the first line of an OAuth rejection, not the page.
+const REFRESH_ERROR_DETAIL_MAX: usize = 200;
+
+/// Render the token endpoint's rejection as a diagnosable suffix.
+///
+/// RFC 6749 puts the actionable part in `error` / `error_description`:
+/// `invalid_grant` means the refresh token is spent and `login` fixes it,
+/// `invalid_client` means it never will. Reporting the status code alone makes
+/// those indistinguishable — the caller reads `HTTP 400 Bad Request` either way
+/// and cannot tell whether to re-authenticate or stop trying.
+///
+/// Never echoes a credential. A conforming server does not repeat the tokens
+/// back, but this string reaches `doctor` output and client-visible errors, so
+/// the store's own tokens are redacted before anything is quoted.
+fn refresh_failure_detail(body: &str, store: &TokenStore) -> String {
+    let body = redact_store_tokens(body.trim(), store);
+    if body.is_empty() {
+        return String::new();
+    }
+    let payload = serde_json::from_str::<Value>(&body).ok();
+    let field = |name: &str| {
+        payload
+            .as_ref()
+            .and_then(|value| value.get(name))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let code = field("error");
+    let summary = match (code.as_deref(), field("error_description")) {
+        (Some(code), Some(description)) => format!("{code}: {}", one_line(&description)),
+        (Some(code), None) => code.to_string(),
+        (None, Some(description)) => one_line(&description),
+        // Not an OAuth error object: quote the body itself, bounded.
+        (None, None) => one_line(&body),
+    };
+    if code.as_deref() == Some("invalid_grant") {
+        format!(" ({summary}); run `grok-search-rs login` again")
+    } else {
+        format!(" ({summary})")
+    }
+}
+
+/// Collapse to one bounded line: these errors are read in a terminal and inside
+/// JSON tool output, where embedded newlines and a whole HTML page are noise.
+fn one_line(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= REFRESH_ERROR_DETAIL_MAX {
+        return collapsed;
+    }
+    collapsed
+        .chars()
+        .take(REFRESH_ERROR_DETAIL_MAX)
+        .chain(std::iter::once('\u{2026}'))
+        .collect()
+}
+
+/// Replace any of the store's own tokens with a placeholder. The length guard
+/// keeps an empty or near-empty field from matching at every position.
+fn redact_store_tokens(text: &str, store: &TokenStore) -> String {
+    let mut out = text.to_string();
+    for secret in [
+        store.refresh_token.as_str(),
+        store.access_token.as_str(),
+        store.id_token.as_str(),
+    ] {
+        if secret.chars().count() >= 8 {
+            out = out.replace(secret, "<REDACTED>");
+        }
+    }
+    out
 }
 
 fn now_unix() -> u64 {
@@ -338,5 +415,70 @@ mod tests {
         };
         save_token_store(&path, &store).unwrap();
         assert_eq!(load_token_store(&path).unwrap(), Some(store));
+    }
+
+    fn store_with(refresh: &str) -> TokenStore {
+        TokenStore {
+            access_token: "access-token-value".into(),
+            refresh_token: refresh.into(),
+            id_token: "id-token-value".into(),
+            token_endpoint: "https://auth.x.ai/token".into(),
+            base_url: DEFAULT_XAI_OAUTH_BASE_URL.into(),
+            last_refresh: String::new(),
+        }
+    }
+
+    #[test]
+    fn invalid_grant_detail_names_the_cause_and_the_fix() {
+        let detail = refresh_failure_detail(
+            r#"{"error":"invalid_grant","error_description":"refresh token expired"}"#,
+            &store_with("refresh-token-value"),
+        );
+        assert_eq!(
+            detail,
+            " (invalid_grant: refresh token expired); run `grok-search-rs login` again"
+        );
+    }
+
+    #[test]
+    fn other_oauth_errors_do_not_advise_a_relogin() {
+        // `login` cannot fix a client the issuer rejects, so suggesting it would
+        // send the operator down the one path that is guaranteed not to work.
+        let detail = refresh_failure_detail(
+            r#"{"error":"invalid_client","error_description":"unknown client"}"#,
+            &store_with("refresh-token-value"),
+        );
+        assert_eq!(detail, " (invalid_client: unknown client)");
+    }
+
+    #[test]
+    fn a_non_oauth_body_is_collapsed_to_one_bounded_line() {
+        let body = format!("<html>\n  <body>{}</body>\n</html>", "x".repeat(400));
+        let detail = refresh_failure_detail(&body, &store_with("refresh-token-value"));
+        assert!(detail.starts_with(" (<html> <body>xxx"), "{detail}");
+        assert!(detail.ends_with("\u{2026})"), "{detail}");
+        assert!(!detail.contains('\n'), "{detail}");
+        assert!(
+            detail.chars().count() <= REFRESH_ERROR_DETAIL_MAX + 8,
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn a_body_echoing_a_token_is_redacted() {
+        let detail = refresh_failure_detail(
+            r#"{"error":"invalid_grant","error_description":"refresh-token-value is spent"}"#,
+            &store_with("refresh-token-value"),
+        );
+        assert!(!detail.contains("refresh-token-value"), "{detail}");
+        assert!(detail.contains("<REDACTED> is spent"), "{detail}");
+    }
+
+    #[test]
+    fn an_empty_body_adds_no_suffix() {
+        assert_eq!(
+            refresh_failure_detail("   ", &store_with("refresh-token-value")),
+            ""
+        );
     }
 }
