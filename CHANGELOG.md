@@ -2,6 +2,22 @@
 
 All notable changes to GrokSearch-rs are documented here.
 
+## Unreleased
+
+### Changed
+
+- **默认模型从 `grok-4-1-fast-reasoning` 改为 `grok-4.3`——前者已被官方退役。**
+  xAI 於 2026-05-15 把 `grok-4-1-fast-reasoning` 从 API 退役,此后用这个名字发起
+  的请求被**重定向到 `grok-4.3` 且强制 low reasoning effort**。重定向让故障完全
+  不可见:接口照旧 200,`doctor` 报 `grok responded`,`model` 字段还显示你以为在
+  用的那个名字——实际跑的是另一个模型、另一个推理档位。0.1.27 刚加的
+  `reasoning_effort` 在这个名字下也因此是空转:上游强制 low,传什么都不作数。
+  改成现役名字后**实际行为不变**(本来跑的就是 4.3),变的是三件事:`model` 字段
+  开始说真话、`reasoning_effort` 开始真正生效、将来退役映射被撤掉时不会突然 404。
+  显式设过 `GROK_SEARCH_MODEL` / `grok_model` / `X-Grok-Model` 的用户不受影响。
+  同步更新 README、`docs/CONFIGURATION.md`、`.env.example` 与内置 TOML 模板里的
+  默认值说明。
+
 ## 0.1.27 - 2026-12-02
 
 本次发布整合了五个外部贡献 PR(#38、#52、#53、#55、#56),并修掉它们相互重叠

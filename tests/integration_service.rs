@@ -3,7 +3,7 @@
 //!
 //!   GROK_SEARCH_E2E_CHAT_URL=https://api.modelverse.cn/v1 \
 //!   GROK_SEARCH_E2E_CHAT_KEY=... \
-//!   GROK_SEARCH_E2E_CHAT_MODEL=grok-4-1-fast-reasoning \
+//!   GROK_SEARCH_E2E_CHAT_MODEL=grok-4.3 \
 //!   cargo test --test integration_service -- --ignored --nocapture
 
 use grok_search_rs::config::{Config, Transport};

@@ -376,7 +376,7 @@ impl Config {
                 .cloned()
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
-            grok_model: get(&map, "GROK_SEARCH_MODEL", "grok-4-1-fast-reasoning"),
+            grok_model: get(&map, "GROK_SEARCH_MODEL", "grok-4.3"),
             grok_session_id: map
                 .get("GROK_SEARCH_SESSION_ID")
                 .map(|value| value.trim_matches(' ').to_string())
@@ -617,7 +617,7 @@ pub const CONFIG_TEMPLATE: &str = r#"# grok-search-rs global configuration
 #                                     # e.g. "tvly-a,tvly-b" (failover on 401/429/432/433)
 
 # ── Common knobs ──────────────────────────────────────────────
-# grok_model         = "grok-4-1-fast-reasoning"
+# grok_model         = "grok-4.3"
 # grok_session_id    = "my-conversation" # Optional x-opencode-session header
 # reasoning_effort   = "high"         # low|medium|high|xhigh (omit = provider default)
 # x_search_enabled   = false          # Grok X/Twitter search tool

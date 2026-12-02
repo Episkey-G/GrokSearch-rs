@@ -86,7 +86,7 @@ Local (stdio) — the same values as `env`:
 | `GROK_SEARCH_API_KEY` | required in `api_key` mode | Bearer token for the configured Grok-compatible gateway. |
 | `GROK_SEARCH_AUTH_FILE` | `<home>/.config/grok-search-rs/auth.json` | Optional OAuth token file override. |
 | `GROK_SEARCH_URL` | `https://api.x.ai` | Root URL, `/v1` base URL, or endpoint-like URL. The service normalizes it to a `/v1` base. |
-| `GROK_SEARCH_MODEL` | `grok-4-1-fast-reasoning` | Model sent in the Responses payload. |
+| `GROK_SEARCH_MODEL` | `grok-4.3` | Model sent in the Responses payload. |
 | `GROK_SEARCH_REASONING_EFFORT` | unset (provider default) | Optional reasoning intensity: `low` / `medium` / `high` / `xhigh` (model-dependent). Responses payload uses nested `reasoning.effort`; chat-completions uses top-level `reasoning_effort`. Overridable per request via `X-Grok-Reasoning-Effort` (HTTP) or the `web_search.reasoning_effort` tool arg (stdio + HTTP). |
 | `GROK_SEARCH_WEB_SEARCH` | `true` | Sends Responses `{"type":"web_search"}`. |
 | `GROK_SEARCH_X_SEARCH` | `false` | Sends Responses `{"type":"x_search"}` only when enabled. |
@@ -98,7 +98,7 @@ Example:
 ```bash
 GROK_SEARCH_API_KEY=...
 GROK_SEARCH_URL=https://api.x.ai
-GROK_SEARCH_MODEL=grok-4-1-fast-reasoning
+GROK_SEARCH_MODEL=grok-4.3
 GROK_SEARCH_X_SEARCH=false
 ```
 
@@ -305,7 +305,7 @@ Example — minimum useful file:
 ```toml
 grok_api_key   = "xai-..."
 tavily_api_key = "tvly-..."
-grok_model     = "grok-4-1-fast-reasoning"
+grok_model     = "grok-4.3"
 ```
 
 Example — OAuth mode:
@@ -322,7 +322,7 @@ grok_api_url          = "https://api.x.ai"
 grok_api_key          = "xai-..."
 grok_auth_mode        = "api_key"
 # grok_auth_file      = "C:\\Users\\chen\\.config\\grok-search-rs\\auth.json"
-grok_model            = "grok-4-1-fast-reasoning"
+grok_model            = "grok-4.3"
 web_search_enabled    = true
 x_search_enabled      = false
 tavily_api_url        = "https://api.tavily.com"
