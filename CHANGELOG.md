@@ -2,24 +2,122 @@
 
 All notable changes to GrokSearch-rs are documented here.
 
-## Unreleased
+## 0.1.27 - 2026-12-02
+
+本次发布整合了五个外部贡献 PR(#38、#52、#53、#55、#56),并修掉它们相互重叠
+处的缺陷;原作者记在整合提交的 commit trailer 里。
+
+### Changed
+
+- **默认请求超时 `GROK_SEARCH_TIMEOUT_SECONDS` 从 60 秒降到 45 秒。**
+  这个值的语义同时收紧为**整个请求的 deadline**:AI 上游的 key 轮换与重试、
+  信源检索、enrichment 共享同一份预算,没有哪一环能靠重试另拿一份完整超时。
+  两点后果值得升级前就知道:一是走第三方中转(普遍比官方 `api.x.ai` 慢数倍)
+  的用户,可能从「慢但能出结果」变成超时——显式把
+  `GROK_SEARCH_TIMEOUT_SECONDS` 设回 60 或更高即可恢复;二是下面那条有界重试
+  在默认值下只对**快速返回**的 429/5xx 生效,因为 HTTP client 的 timeout 等于
+  整个 deadline,首次尝试真超时就等于预算耗尽,不会再有重试余量。
+- **多 key 的分隔符容错(#13)。** 原先只按半角逗号切分,全角逗号、分号或空白
+  分隔的 key 列表会被当成**一把含非法字符的 key**,于是「配一把正常、配两把
+  报错」。现在半角/全角逗号、半角/全角分号与空白都算分隔符,每段两端空白被
+  trim、空段丢弃;切完一段不剩时保留原值作单 key,维持「错 key 就让上游回
+  401」的既有行为。单 key 且含非 ASCII 字符时打一条 stderr 提示(不回显 key
+  本身)。规则对 `TAVILY_API_KEY`、`GROK_SEARCH_API_KEY` 与
+  `OPENAI_COMPATIBLE_API_KEY` 一致。#13 的现场环境尚未复测确认。
+- **MCP 工具描述整体精简(#53)。** `web_search` / `get_sources` / `web_fetch`
+  的工具与参数描述压掉了大量只有运维才用得上的细节(provider 链默认顺序、
+  各 provider 如何原生支持过滤等),保留工具路由、evidence 语义与缓存分页指引。
+  这些描述每轮对话都要进客户端的 tool schema,精简直接省 context。
+- **所有上游请求带 `User-Agent: grok-search-rs/<version>`。** 此前共享 client
+  与受限 client 都不发 User-Agent。GitHub / StackExchange / arXiv / Wikipedia
+  四个专项抽取器各自的 per-request UA 不受影响。
 
 ### Added
 
-- **Reasoning intensity (`reasoning_effort`).** Clients can pass
-  `low` / `medium` / `high` / `xhigh` three ways:
-  1. **Tool arg** (stdio + remote HTTP): `web_search.reasoning_effort`
-  2. **Server default**: env `GROK_SEARCH_REASONING_EFFORT`, TOML
-     `reasoning_effort`, or remote header `X-Grok-Reasoning-Effort`
-  3. Precedence: tool arg > header/env/config > omit (provider default)
+- **AI 上游多 key 轮询与有界重试(closes #14)。** `GROK_SEARCH_API_KEY` 与
+  `OPENAI_COMPATIBLE_API_KEY` 现在接受多 key(分隔符同上),按 round-robin 起点
+  取用,遇到 key 域错误(401/403/429)换下一把——复用 0.1.25 从 Tavily 提取出来
+  的共享轮换环。两个 AI transport 都会重试 429、5xx 以及 transport/body 超时,
+  每个逻辑调用最多 2 次,退避 250ms、再 1s。几条边界是刻意定死的:上游级
+  (非 key 域)故障留在当前 key 上重试,不浪费另一把 key 的额度;换 key **不**
+  重置重试计数,所以 key 数再多也不会把单次调用放大成无限尝试;`Retry-After`
+  (秒数或 HTTP 日期)只在等待时间装得进剩余 deadline 时才遵守,**任何重试都
+  不新增超时预算**;deadline 耗尽时已取到的信源结果仍可走兜底。OAuth 仍是
+  单凭据、单次尝试路径。
+- **上游会话 ID,供需要会话头的网关使用(closes #50)。**
+  `GROK_SEARCH_SESSION_ID` / TOML `grok_session_id` / 远端头
+  `X-Grok-Session-Id`,转发为 `x-opencode-session` 到 AI 上游(Responses 与本地
+  chat-completions 都发,含 `doctor` 探针)。默认不生成 ID;未设或纯空白则整个
+  头都不发;取值必须是可打印 ASCII 且无控制字符。同一会话请用同一个稳定 ID,
+  `get_sources` 续页也要用同一个——缓存命名空间现在把网关 URL、key 与会话 ID
+  一起做 SHA-256 前缀,会话之间的缓存页互不可见。多租户侧两条约束:HTTP server
+  把自己环境里的 `GROK_SEARCH_SESSION_ID` 剥掉,operator 的会话 ID 永远不会变成
+  远程调用方的默认值;诊断只暴露「是否已配置」(`session_id_configured`),不回显
+  取值。不转发任意客户端头,也不改网关 URL 的既有校验。
+- **按「答案是否用到」标注并排序信源,附可选的只列已用(#52)。** 信源新增
+  `evidence` 字段:`"cited"`(答案引用了)/`"opened"`(Grok 打开过的页);原始
+  搜索命中与补充源不带该字段(JSON 里直接不出现)。默认输出顺序改为
+  引用(按引用顺序)→ Grok 打开过的页 → 补充源 → 其余搜索命中。
+  `GROK_SEARCH_USED_SOURCES_ONLY=true`(TOML `used_sources_only`)则让
+  `web_search` 只列前者加补充源,其余命中**仍留在会话缓存里**:`sources_count`
+  照旧把它们算进去,`get_sources` 照旧能取。引用的识别口径:span 覆盖到答案
+  文本的 `url_citation` annotation(OpenAI-compatible transport 上也接受无 index
+  的 annotation),以及内联 `[[n]](url)` 链接;Perplexity 风格的扁平 `citations`
+  列表无法判断是否真被引用,因此不做标注——在这类中转上开启该开关只会拿到
+  补充源。
+- **Exa `category` 过滤(#56)。** `web_search` 新增 `category` 参数,映射到 Exa
+  的同名字段,取官方文档的六个值:`company`、`publication`、`news`、
+  `personal site`、`people`、`financial report`。按 Exa 的接口限制,`company`
+  与 `people` 不能与 `recency_days` 同用,`people` 还拒绝 `exclude_domains`,
+  非法组合在调用任何 provider **之前**就失败。只有 Exa 支持该过滤,所以带
+  `category` 的请求会跳过链上其余所有 provider——要么由 Exa 服务,要么没有补充
+  源,绝不静默退回别家的未过滤结果。没配 `EXA_API_KEY` 时,原因(Exa 缺失/失败/
+  空结果,以及每个被跳过的 provider)会写进零结果错误;Grok 仍答得出来时则落在
+  一条 `no supplemental sources for category=…` 的 stderr 里。`publication` 除了
+  限定 Exa 类别,还额外提示 Grok 偏好同行评审论文与 arXiv 预印本。
+- **可配置的推理强度 `reasoning_effort`(#38)。** 三个入口:工具参数
+  `web_search.reasoning_effort`(stdio + 远端 HTTP)、服务端默认
+  (`GROK_SEARCH_REASONING_EFFORT` / TOML `reasoning_effort` / 远端头
+  `X-Grok-Reasoning-Effort`),优先级为工具参数 > 头/环境变量/配置文件 > 省略
+  (走 provider 默认)。取值 `low` / `medium` / `high` / `xhigh`,上游映射分别是
+  Responses 的嵌套 `reasoning.effort` 与 chat-completions 的顶层
+  `reasoning_effort`。非法的工具参数或头**保留**已配置的默认值而不是把它一起
+  作废;非法的本地设置告警并省掉该字段。模型支持程度不一,上游可能直接拒绝某
+  个取值。`doctor` 在 `grok.reasoning_effort` 下报告生效的服务端默认值。
 
-  Upstream mapping:
-  - Responses API → nested `reasoning.effort`
-  - OpenAI-compatible chat-completions → top-level `reasoning_effort`
+### Fixed
 
-  Invalid tool/header overrides preserve the configured default. Invalid local
-  settings warn and omit the effort field. Model support varies. `doctor`
-  reports the effective server default under `grok.reasoning_effort`.
+- **output item 上的 `search_sources` 被整个忽略(closes #54)。** Grok Responses
+  的 `web_search_call` output item 里带的 `search_sources` 此前不在采集路径上,
+  于是经过代理网关时,明明上游给了来源,结果却是 `grok_parse_error` 或一条来源
+  都没有。现在这些来源会被采集(包括只有来源、没有正文的响应),并且在 fallback
+  路径上一路保留下来。
+- **key 与会话 ID 不再漏进错误信息。** 上游错误文本里出现的任一已配置 key 和
+  会话 ID(含其 JSON 转义形态)会被替换为 `<REDACTED>`——注意是**所有**已配置
+  的 key,不只是当次用的那把,因为网关的报错可能回显任意一个。畸形 TOML 的解析
+  诊断同样不再回显取值,只保留安全的类型与位置信息。
+- **要求客户端自己跑搜索的网关,现在给出专项诊断(#37)。**
+  OpenAI-compatible 网关返回空答案、同时要求客户端去调 `web_search` /
+  `plugin_web_search` / `search_web` 时,错误从泛化的 parse 失败改为
+  `grok_client_tool_call_required (<函数名>)`。这是**纯诊断**:服务端不执行
+  客户端侧工具调用,也不发第二轮 chat-completions。要用这类网关,请换一个
+  服务端执行搜索的网关,或改走信源兜底。
+
+## 0.1.26 - 2026-09-09
+
+### Fixed
+
+- **Firecrawl 自建网关的路径被拼坏,且 v2 搜索成功也拿不到来源(#49)。**
+  两个独立缺陷叠在一起:`FIRECRAWL_API_URL` 以 `/v2` 结尾时,归一化会再追加
+  一个 `/v1`,变成 `/v2/v1`,自建网关收到的 search/scrape 路径根本不合法;
+  即便路径对了,解析器只认 v1 的 `data` 数组,而 Firecrawl v2 把搜索结果按来源
+  类型分组放在 `data.web` 下,于是 HTTP 200 的成功响应解析出零条来源。现在改用
+  Firecrawl 专用的 URL 归一化:没有版本后缀的 base 默认补 `/v2`,显式写了
+  `/v1` 或 `/v2` 的原样保留,网关自己的路径前缀也保留;解析端读 `data.web`,
+  同时继续支持 v1 的 `data` 数组与扁平 `results`。请求体、Bearer 认证与 Grok
+  侧的 URL 归一化均不变。
+  **默认 API 版本随之从 v1 变为 v2**——仍部署在 v1 上的用户需要把
+  `FIRECRAWL_API_URL` 显式设成以 `/v1` 结尾的值。
 
 ## 0.1.25 - 2026-08-27
 
