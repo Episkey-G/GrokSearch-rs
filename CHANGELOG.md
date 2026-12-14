@@ -2,6 +2,12 @@
 
 All notable changes to GrokSearch-rs are documented here.
 
+## Unreleased
+
+### Added
+
+- Optional Context.dev source-chain search with Highlights and Markdown fetch, including TOML/environment configuration, per-caller HTTP credentials and doctor diagnostics. Existing providers and defaults are preserved when no Context key is configured.
+
 ## 0.1.28 - 2026-12-02
 
 ### Changed

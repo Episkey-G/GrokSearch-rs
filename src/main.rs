@@ -184,6 +184,7 @@ Required keys
   TAVILY_API_KEY        Tavily fetch + map          (https://tavily.com)
   FIRECRAWL_API_KEY     optional fetch fallback     (https://firecrawl.dev)
   TINYFISH_API_KEY      optional free search+fetch  (https://tinyfish.ai)
+  CONTEXT_DEV_API_KEY   optional search + fetch     (https://context.dev; uses credits)
   EXA_API_KEY           optional semantic search    (https://exa.ai)
 
 OAuth alternative

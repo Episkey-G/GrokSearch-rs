@@ -37,6 +37,9 @@ pub struct Config {
     pub tinyfish_fetch_api_url: String,
     pub tinyfish_api_key: Option<String>,
     pub tinyfish_enabled: bool,
+    pub context_api_url: String,
+    pub context_api_key: Option<String>,
+    pub context_enabled: bool,
     pub exa_api_url: String,
     pub exa_api_key: Option<String>,
     pub exa_enabled: bool,
@@ -137,6 +140,9 @@ impl std::fmt::Debug for Config {
             .field("tinyfish_fetch_api_url", &self.tinyfish_fetch_api_url)
             .field("tinyfish_api_key", &mask(&self.tinyfish_api_key))
             .field("tinyfish_enabled", &self.tinyfish_enabled)
+            .field("context_api_url", &self.context_api_url)
+            .field("context_api_key", &mask(&self.context_api_key))
+            .field("context_enabled", &self.context_enabled)
             .field("exa_api_url", &self.exa_api_url)
             .field("exa_api_key", &mask(&self.exa_api_key))
             .field("exa_enabled", &self.exa_enabled)
@@ -191,6 +197,9 @@ struct ConfigFile {
     tinyfish_fetch_api_url: Option<String>,
     tinyfish_api_key: Option<String>,
     tinyfish_enabled: Option<bool>,
+    context_api_url: Option<String>,
+    context_api_key: Option<String>,
+    context_enabled: Option<bool>,
     exa_api_url: Option<String>,
     exa_api_key: Option<String>,
     exa_enabled: Option<bool>,
@@ -253,6 +262,12 @@ impl ConfigFile {
         insert(
             "TINYFISH_ENABLED",
             self.tinyfish_enabled.map(|b| b.to_string()),
+        );
+        insert("CONTEXT_DEV_API_URL", self.context_api_url);
+        insert("CONTEXT_DEV_API_KEY", self.context_api_key);
+        insert(
+            "CONTEXT_DEV_ENABLED",
+            self.context_enabled.map(|b| b.to_string()),
         );
         insert("EXA_API_URL", self.exa_api_url);
         insert("EXA_API_KEY", self.exa_api_key);
@@ -424,6 +439,16 @@ impl Config {
                 .cloned()
                 .filter(|value| !value.trim().is_empty()),
             tinyfish_enabled: bool_value(&map, "TINYFISH_ENABLED", true),
+            context_api_url: normalize_v1_base(&get(
+                &map,
+                "CONTEXT_DEV_API_URL",
+                "https://api.context.dev/v1",
+            )),
+            context_api_key: map
+                .get("CONTEXT_DEV_API_KEY")
+                .cloned()
+                .filter(|value| !value.trim().is_empty()),
+            context_enabled: bool_value(&map, "CONTEXT_DEV_ENABLED", true),
             exa_api_url: normalize_plain_base(&get(&map, "EXA_API_URL", "https://api.exa.ai")),
             exa_api_key: map
                 .get("EXA_API_KEY")
@@ -477,7 +502,7 @@ impl Config {
 
     pub fn redacted_diagnostics(&self) -> String {
         format!(
-            "grok_api_url={} grok_api_key={} grok_auth_mode={:?} grok_auth_file={} grok_model={} reasoning_effort={} web_search_enabled={} x_search_enabled={} tavily_api_key={} firecrawl_api_key={} tinyfish_api_key={} exa_api_key={} default_extra_sources={} fallback_sources={} timeout_seconds={} github_token={}",
+            "grok_api_url={} grok_api_key={} grok_auth_mode={:?} grok_auth_file={} grok_model={} reasoning_effort={} web_search_enabled={} x_search_enabled={} tavily_api_key={} firecrawl_api_key={} tinyfish_api_key={} context_api_key={} exa_api_key={} default_extra_sources={} fallback_sources={} timeout_seconds={} github_token={}",
             self.grok_api_url,
             redact(self.grok_api_key.as_deref()),
             self.grok_auth_mode,
@@ -492,6 +517,7 @@ impl Config {
             redact(self.tavily_api_key.as_deref()),
             redact(self.firecrawl_api_key.as_deref()),
             redact(self.tinyfish_api_key.as_deref()),
+            redact(self.context_api_key.as_deref()),
             redact(self.exa_api_key.as_deref()),
             self.default_extra_sources,
             self.fallback_sources,
@@ -623,8 +649,9 @@ pub const CONFIG_TEMPLATE: &str = r#"# grok-search-rs global configuration
 # x_search_enabled   = false          # Grok X/Twitter search tool
 # firecrawl_api_key  = "fc-..."       # Optional fetch fallback   https://firecrawl.dev
 # tinyfish_api_key   = "tf-..."       # Optional free search/fetch  https://tinyfish.ai
+# context_api_key    = ""             # Optional Context.dev search/fetch; uses credits
 # exa_api_key        = "exa-..."      # Optional semantic search    https://exa.ai
-# source_providers   = ["tavily", "exa", "tinyfish", "firecrawl"]
+# source_providers   = ["tavily", "exa", "context", "tinyfish", "firecrawl"]
 #                                     # explicit chain order; omit for the
 #                                     # built-in order over configured providers
 
@@ -634,6 +661,8 @@ pub const CONFIG_TEMPLATE: &str = r#"# grok-search-rs global configuration
 # firecrawl_api_url       = "https://api.firecrawl.dev"
 # tinyfish_search_api_url = "https://api.search.tinyfish.ai"
 # tinyfish_fetch_api_url  = "https://api.fetch.tinyfish.ai"
+# context_api_url         = "https://api.context.dev/v1"
+# context_enabled         = true
 # exa_api_url             = "https://api.exa.ai"
 
 # ── OpenAI-compatible transport (alternative to grok_*) ───────
