@@ -1,3 +1,4 @@
+pub mod context;
 pub mod exa;
 pub mod firecrawl;
 pub mod grok;

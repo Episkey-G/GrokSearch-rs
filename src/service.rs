@@ -13,6 +13,7 @@ use crate::model::search::{
 };
 use crate::model::source::{is_junk_title, merge_sources, FetchedPage, Source};
 use crate::model::tool::{GetSourcesOutput, WebFetchOutput, WebSearchInput, WebSearchOutput};
+use crate::providers::context::ContextProvider;
 use crate::providers::exa::{ExaProvider, CATEGORIES as EXA_CATEGORIES};
 use crate::providers::firecrawl::FirecrawlProvider;
 use crate::providers::grok::GrokResponsesProvider;
@@ -161,6 +162,26 @@ impl SourceProvider for ExaProvider {
     }
 }
 
+#[async_trait]
+impl SourceProvider for ContextProvider {
+    async fn search_sources(
+        &self,
+        query: &str,
+        max_results: usize,
+        _filters: &SearchFilters,
+    ) -> Result<Vec<Source>> {
+        self.search(query, max_results).await
+    }
+    async fn fetch(&self, url: &str) -> Result<FetchedPage> {
+        self.scrape(url).await
+    }
+    async fn map(&self, _url: &str, _max_results: usize) -> Result<Vec<Source>> {
+        Err(GrokSearchError::InvalidParams(
+            "Context.dev does not support web_map".into(),
+        ))
+    }
+}
+
 /// Static description of one known source provider: how it is configured, how
 /// its absence is reported, and which request shapes it can honor. The
 /// service's source chain (`SourceSlot` list) is built from these at
@@ -212,6 +233,18 @@ const EXA_SPEC: ProviderSpec = ProviderSpec {
     core: false,
 };
 
+const CONTEXT_SPEC: ProviderSpec = ProviderSpec {
+    name: "context",
+    display: "Context.dev",
+    enable_var: "CONTEXT_DEV_ENABLED",
+    key_var: "CONTEXT_DEV_API_KEY",
+    header: "x-context-dev-api-key",
+    supports_filters: false,
+    supports_category: false,
+    supports_map: false,
+    core: false,
+};
+
 const TINYFISH_SPEC: ProviderSpec = ProviderSpec {
     name: "tinyfish",
     display: "TinyFish",
@@ -241,8 +274,13 @@ const FIRECRAWL_SPEC: ProviderSpec = ProviderSpec {
 /// among the newcomers; TinyFish is the free keyword/fetch tier; Firecrawl
 /// keeps its historical last-resort slot because its search cannot honor
 /// filters. `GROK_SEARCH_SOURCE_PROVIDERS` overrides this order entirely.
-const CANONICAL_SOURCE_ORDER: [&ProviderSpec; 4] =
-    [&TAVILY_SPEC, &EXA_SPEC, &TINYFISH_SPEC, &FIRECRAWL_SPEC];
+const CANONICAL_SOURCE_ORDER: [&ProviderSpec; 5] = [
+    &TAVILY_SPEC,
+    &EXA_SPEC,
+    &CONTEXT_SPEC,
+    &TINYFISH_SPEC,
+    &FIRECRAWL_SPEC,
+];
 
 /// One instantiated provider in the source chain.
 #[derive(Clone)]
@@ -291,6 +329,17 @@ fn instantiate_source(
                     key,
                 )) as Arc<dyn SourceProvider>
             }),
+        "context" => config
+            .context_enabled
+            .then(|| config.context_api_key.clone())
+            .flatten()
+            .map(|key| {
+                Arc::new(ContextProvider::with_client(
+                    http.clone(),
+                    config.context_api_url.clone(),
+                    key,
+                )) as Arc<dyn SourceProvider>
+            }),
         "tinyfish" => config
             .tinyfish_enabled
             .then(|| config.tinyfish_api_key.clone())
@@ -322,6 +371,7 @@ fn provider_enabled(spec: &ProviderSpec, config: &Config) -> bool {
     match spec.name {
         "tavily" => config.tavily_enabled,
         "exa" => config.exa_enabled,
+        "context" => config.context_enabled,
         "tinyfish" => config.tinyfish_enabled,
         "firecrawl" => config.firecrawl_enabled,
         _ => false,
@@ -344,7 +394,7 @@ pub fn validate_source_providers(config: &Config) -> Result<()> {
     for name in &config.source_providers {
         if !CANONICAL_SOURCE_ORDER.iter().any(|spec| spec.name == name) {
             return Err(GrokSearchError::InvalidParams(format!(
-                "unknown source provider \"{name}\" in GROK_SEARCH_SOURCE_PROVIDERS (valid: tavily, exa, tinyfish, firecrawl)"
+                "unknown source provider \"{name}\" in GROK_SEARCH_SOURCE_PROVIDERS (valid: tavily, exa, context, tinyfish, firecrawl)"
             )));
         }
     }
@@ -1368,6 +1418,7 @@ impl SearchService {
         let grok_probe = self.probe_grok().await;
         let tavily_probe = self.probe_chain_source("tavily").await;
         let exa_probe = self.probe_chain_source("exa").await;
+        let context_probe = self.probe_chain_source("context").await;
         let tinyfish_probe = self.probe_chain_source("tinyfish").await;
         let firecrawl_probe = self.probe_chain_source("firecrawl").await;
         let source_chain: Vec<&str> = self
@@ -1438,6 +1489,12 @@ impl SearchService {
                 "enabled": self.config.exa_enabled,
                 "reachable": exa_probe.ok,
                 "detail": exa_probe.detail,
+            },
+            "context": {
+                "api_url": self.config.context_api_url,
+                "enabled": self.config.context_enabled,
+                "reachable": context_probe.ok,
+                "detail": context_probe.detail,
             },
             "tinyfish": {
                 "search_api_url": self.config.tinyfish_search_api_url,
