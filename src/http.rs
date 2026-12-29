@@ -4,7 +4,7 @@
 //! `POST /mcp` endpoint, but multi-tenant: the server process holds **no**
 //! credentials. Each request carries the caller's own API keys in headers
 //! (`X-Grok-Api-Key` / `X-Tavily-Api-Key` / `X-Firecrawl-Api-Key` /
-//! `X-Tinyfish-Api-Key` / `X-Exa-Api-Key` / `X-GitHub-Token`); a
+//! `X-Tinyfish-Api-Key` / `X-Exa-Api-Key` / `X-Context-Dev-Api-Key` / `X-GitHub-Token`); a
 //! fully-credentialed [`SearchService`] is built per
 //! request via [`SearchService::for_request`], reusing one shared HTTP client
 //! and one process-wide source cache (so `get_sources` continuation still
@@ -59,6 +59,7 @@ const SECRET_ENV_KEYS: &[&str] = &[
     "GROK_SEARCH_SESSION_ID",
     "TAVILY_API_KEY",
     "FIRECRAWL_API_KEY",
+    "CONTEXT_DEV_API_KEY",
     "TINYFISH_API_KEY",
     "EXA_API_KEY",
     "GITHUB_TOKEN",
@@ -76,6 +77,7 @@ const HEADER_TO_ENV: &[(&str, &str)] = &[
     ("x-grok-session-id", "GROK_SEARCH_SESSION_ID"),
     ("x-tavily-api-key", "TAVILY_API_KEY"),
     ("x-firecrawl-api-key", "FIRECRAWL_API_KEY"),
+    ("x-context-dev-api-key", "CONTEXT_DEV_API_KEY"),
     ("x-tinyfish-api-key", "TINYFISH_API_KEY"),
     ("x-exa-api-key", "EXA_API_KEY"),
     ("x-github-token", "GITHUB_TOKEN"),

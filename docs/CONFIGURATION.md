@@ -29,6 +29,7 @@ Both carry the **same configuration values** — only the delivery differs. Ever
 | Tavily API key | `TAVILY_API_KEY` | `X-Tavily-Api-Key` |
 | Firecrawl API key | `FIRECRAWL_API_KEY` | `X-Firecrawl-Api-Key` |
 | TinyFish API key | `TINYFISH_API_KEY` | `X-Tinyfish-Api-Key` |
+| Context.dev API key | `CONTEXT_DEV_API_KEY` | `X-Context-Dev-Api-Key` |
 | Exa API key | `EXA_API_KEY` | `X-Exa-Api-Key` |
 | GitHub token | `GITHUB_TOKEN` | `X-GitHub-Token` |
 
@@ -184,17 +185,31 @@ Semantic (embeddings-first) search with native `includeDomains` / `excludeDomain
 
 `web_search`'s `category` parameter maps to Exa's `category` field: `company`, `publication`, `news`, `personal site`, `people`, or `financial report`. The `company` and `people` categories cannot be combined with `recency_days`; `people` also rejects `exclude_domains`, following [Exa’s API restrictions](https://exa.ai/docs/reference/search). Invalid combinations fail before calling any provider. `publication` returns research papers (arXiv, journals, proceedings) and also asks Grok to prefer peer-reviewed papers and arXiv preprints. Exa is the only provider with a category filter, so a categorized request needs `EXA_API_KEY`; without it the request gets no supplemental sources. The reason (Exa missing, failing, or empty, plus every skipped provider) is named in the zero-source error when Grok also fails, and in a `no supplemental sources for category=…` stderr line when Grok still answers.
 
-## Source chain
-
-Supplemental sources and generic (non-specialist) fetch walk an ordered provider chain; the first provider with usable output wins and later ones are pure fallback. Providers that cannot honor domain/recency filters (Firecrawl) are skipped for filtered requests, and every provider except Exa is skipped for requests carrying `category` — a categorized request is served by Exa or gets no supplemental sources, never unfiltered results from another provider. The whole chain shares one request deadline (`GROK_SEARCH_TIMEOUT_SECONDS`) — a slow provider cannot multiply the budget by the chain length.
-
-`web_map` is a separate capability, not part of this chain: it always uses Tavily whenever `TAVILY_API_KEY` is configured, even when the chain excludes Tavily.
-
-**The chain and the specialist extractors are different things.** A *source provider* (Tavily, Exa, TinyFish, Firecrawl) is an external service gated behind an API key. A *specialist extractor* (GitHub, StackExchange, arXiv, Wikipedia) is a key-free parser for one family of URLs; it is never configured and never part of the chain. So with **no source provider configured at all**, `web_fetch` still handles those four families, and fails on every ordinary URL — there is nothing left that can retrieve one. Inline enrichment in `web_search` behaves the same way and says so by name.
+## Context.dev
 
 | Variable | Default | Description |
 |---|---|---|
-| `GROK_SEARCH_SOURCE_PROVIDERS` | unset | Comma-separated explicit chain order, e.g. `tinyfish,tavily,firecrawl` (valid names: `tavily`, `exa`, `tinyfish`, `firecrawl`). Unset = configured providers in canonical order `tavily, exa, tinyfish, firecrawl`. Unknown names fail at startup. |
+| `CONTEXT_DEV_API_KEY` | unset | Context.dev API key; optional. HTTP callers send `X-Context-Dev-Api-Key`. |
+| `CONTEXT_DEV_API_URL` | `https://api.context.dev/v1` | API base; `/v1` is appended when absent. |
+| `CONTEXT_DEV_ENABLED` | `true` | Set to `false` to disable Context.dev even with a key. |
+
+Use `contextdev` in `GROK_SEARCH_SOURCE_PROVIDERS` or the TOML `source_providers` list. The `doctor` report uses the same name. When Context.dev is active in the chain, each `doctor` run sends a live search that uses credits. Without a key, the provider makes no requests.
+
+Search sends `POST /v1/search` with the web index and Highlights enabled. Each result uses its nonempty highlights as the source description, falling back to the original description. Fetch sends `POST /v1/web/scrape` and requires complete, successful Markdown. Both operations use [Context.dev credits](https://docs.context.dev/account/credits). Highlights cost extra. See the [OpenAPI reference](https://docs.context.dev/openapi.json).
+
+The provider skips requests with domain, recency or category filters. `web_map` remains Tavily-only.
+
+## Source chain
+
+Supplemental sources and generic (non-specialist) fetch walk an ordered provider chain; the first provider with usable output wins and later ones are pure fallback. Providers that cannot honor domain/recency filters (Context.dev and Firecrawl) are skipped for filtered requests, and every provider except Exa is skipped for requests carrying `category` — a categorized request is served by Exa or gets no supplemental sources, never unfiltered results from another provider. The whole chain shares one request deadline (`GROK_SEARCH_TIMEOUT_SECONDS`) — a slow provider cannot multiply the budget by the chain length.
+
+`web_map` is a separate capability, not part of this chain: it always uses Tavily whenever `TAVILY_API_KEY` is configured, even when the chain excludes Tavily.
+
+**The chain and the specialist extractors are different things.** A *source provider* (Tavily, Exa, TinyFish, Context.dev, Firecrawl) is an external service gated behind an API key. A *specialist extractor* (GitHub, StackExchange, arXiv, Wikipedia) is a key-free parser for one family of URLs; it is never configured and never part of the chain. So with **no source provider configured at all**, `web_fetch` still handles those four families, and fails on every ordinary URL — there is nothing left that can retrieve one. Inline enrichment in `web_search` behaves the same way and says so by name.
+
+| Variable | Default | Description |
+|---|---|---|
+| `GROK_SEARCH_SOURCE_PROVIDERS` | unset | Comma-separated explicit chain order, e.g. `tinyfish,tavily,firecrawl` (valid names: `tavily`, `exa`, `tinyfish`, `contextdev`, `firecrawl`). Unset = configured providers in canonical order `tavily, exa, tinyfish, contextdev, firecrawl`. Unknown names fail at startup. |
 
 ## Cache
 
@@ -282,6 +297,9 @@ Unknown keys are rejected by the loader — typos surface as parse errors instea
 | `tinyfish_fetch_api_url` | `TINYFISH_FETCH_API_URL` |
 | `tinyfish_api_key` | `TINYFISH_API_KEY` |
 | `tinyfish_enabled` | `TINYFISH_ENABLED` |
+| `contextdev_api_url` | `CONTEXT_DEV_API_URL` |
+| `contextdev_api_key` | `CONTEXT_DEV_API_KEY` |
+| `contextdev_enabled` | `CONTEXT_DEV_ENABLED` |
 | `exa_api_url` | `EXA_API_URL` |
 | `exa_api_key` | `EXA_API_KEY` |
 | `exa_enabled` | `EXA_ENABLED` |
