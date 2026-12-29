@@ -29,6 +29,7 @@ Both carry the **same configuration values** — only the delivery differs. Ever
 | Tavily API key | `TAVILY_API_KEY` | `X-Tavily-Api-Key` |
 | Firecrawl API key | `FIRECRAWL_API_KEY` | `X-Firecrawl-Api-Key` |
 | TinyFish API key | `TINYFISH_API_KEY` | `X-Tinyfish-Api-Key` |
+| Context.dev API key | `CONTEXT_DEV_API_KEY` | `X-Context-Dev-Api-Key` |
 | Exa API key | `EXA_API_KEY` | `X-Exa-Api-Key` |
 | GitHub token | `GITHUB_TOKEN` | `X-GitHub-Token` |
 
@@ -192,9 +193,11 @@ Semantic (embeddings-first) search with native `includeDomains` / `excludeDomain
 | `CONTEXT_DEV_API_URL` | `https://api.context.dev/v1` | API base; `/v1` is appended when absent. |
 | `CONTEXT_DEV_ENABLED` | `true` | Set to `false` to disable Context.dev even with a key. |
 
-Search requests enable query-relevant Highlights and use successful passages as source descriptions; a result without successful passages retains its basic description. Fetch requests require successful Markdown. Incomplete responses fail explicitly. Both operations use [Context.dev credits](https://docs.context.dev/account/credits); Highlights cost extra. No requests are made without a configured key.
+Use `contextdev` in `GROK_SEARCH_SOURCE_PROVIDERS` or the TOML `source_providers` list. The `doctor` report uses the same name. When Context.dev is active in the chain, each `doctor` run sends a live search that uses credits. Without a key, the provider makes no requests.
 
-Context.dev does not implement this tool's arbitrary `recency_days` or category contract. It is skipped for filtered search requests rather than silently ignoring filters. `web_map` remains Tavily-only. See the [Search](https://docs.context.dev/api-reference/web-scraping/search) and [Scrape](https://docs.context.dev/api-reference/web-scraping/scrape) contracts.
+Search sends `POST /v1/search` with the web index and Highlights enabled. Each result uses its nonempty highlights as the source description, falling back to the original description. Fetch sends `POST /v1/web/scrape` and requires complete, successful Markdown. Both operations use [Context.dev credits](https://docs.context.dev/account/credits). Highlights cost extra. See the [OpenAPI reference](https://docs.context.dev/openapi.json).
+
+The provider skips requests with domain, recency or category filters. `web_map` remains Tavily-only.
 
 ## Source chain
 
@@ -202,11 +205,11 @@ Supplemental sources and generic (non-specialist) fetch walk an ordered provider
 
 `web_map` is a separate capability, not part of this chain: it always uses Tavily whenever `TAVILY_API_KEY` is configured, even when the chain excludes Tavily.
 
-**The chain and the specialist extractors are different things.** A *source provider* (Tavily, Exa, Context.dev, TinyFish, Firecrawl) is an external service gated behind an API key. A *specialist extractor* (GitHub, StackExchange, arXiv, Wikipedia) is a key-free parser for one family of URLs; it is never configured and never part of the chain. So with **no source provider configured at all**, `web_fetch` still handles those four families, and fails on every ordinary URL — there is nothing left that can retrieve one. Inline enrichment in `web_search` behaves the same way and says so by name.
+**The chain and the specialist extractors are different things.** A *source provider* (Tavily, Exa, TinyFish, Context.dev, Firecrawl) is an external service gated behind an API key. A *specialist extractor* (GitHub, StackExchange, arXiv, Wikipedia) is a key-free parser for one family of URLs; it is never configured and never part of the chain. So with **no source provider configured at all**, `web_fetch` still handles those four families, and fails on every ordinary URL — there is nothing left that can retrieve one. Inline enrichment in `web_search` behaves the same way and says so by name.
 
 | Variable | Default | Description |
 |---|---|---|
-| `GROK_SEARCH_SOURCE_PROVIDERS` | unset | Comma-separated explicit chain order, e.g. `tinyfish,tavily,firecrawl` (valid names: `tavily`, `exa`, `context`, `tinyfish`, `firecrawl`). Unset = configured providers in canonical order `tavily, exa, context, tinyfish, firecrawl`. Unknown names fail at startup. |
+| `GROK_SEARCH_SOURCE_PROVIDERS` | unset | Comma-separated explicit chain order, e.g. `tinyfish,tavily,firecrawl` (valid names: `tavily`, `exa`, `tinyfish`, `contextdev`, `firecrawl`). Unset = configured providers in canonical order `tavily, exa, tinyfish, contextdev, firecrawl`. Unknown names fail at startup. |
 
 ## Cache
 
@@ -294,9 +297,9 @@ Unknown keys are rejected by the loader — typos surface as parse errors instea
 | `tinyfish_fetch_api_url` | `TINYFISH_FETCH_API_URL` |
 | `tinyfish_api_key` | `TINYFISH_API_KEY` |
 | `tinyfish_enabled` | `TINYFISH_ENABLED` |
-| `context_api_url` | `CONTEXT_DEV_API_URL` |
-| `context_api_key` | `CONTEXT_DEV_API_KEY` |
-| `context_enabled` | `CONTEXT_DEV_ENABLED` |
+| `contextdev_api_url` | `CONTEXT_DEV_API_URL` |
+| `contextdev_api_key` | `CONTEXT_DEV_API_KEY` |
+| `contextdev_enabled` | `CONTEXT_DEV_ENABLED` |
 | `exa_api_url` | `EXA_API_URL` |
 | `exa_api_key` | `EXA_API_KEY` |
 | `exa_enabled` | `EXA_ENABLED` |

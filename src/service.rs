@@ -233,18 +233,6 @@ const EXA_SPEC: ProviderSpec = ProviderSpec {
     core: false,
 };
 
-const CONTEXT_SPEC: ProviderSpec = ProviderSpec {
-    name: "context",
-    display: "Context.dev",
-    enable_var: "CONTEXT_DEV_ENABLED",
-    key_var: "CONTEXT_DEV_API_KEY",
-    header: "x-context-dev-api-key",
-    supports_filters: false,
-    supports_category: false,
-    supports_map: false,
-    core: false,
-};
-
 const TINYFISH_SPEC: ProviderSpec = ProviderSpec {
     name: "tinyfish",
     display: "TinyFish",
@@ -252,6 +240,18 @@ const TINYFISH_SPEC: ProviderSpec = ProviderSpec {
     key_var: "TINYFISH_API_KEY",
     header: "x-tinyfish-api-key",
     supports_filters: true,
+    supports_category: false,
+    supports_map: false,
+    core: false,
+};
+
+const CONTEXTDEV_SPEC: ProviderSpec = ProviderSpec {
+    name: "contextdev",
+    display: "Context.dev",
+    enable_var: "CONTEXT_DEV_ENABLED",
+    key_var: "CONTEXT_DEV_API_KEY",
+    header: "x-context-dev-api-key",
+    supports_filters: false,
     supports_category: false,
     supports_map: false,
     core: false,
@@ -271,14 +271,14 @@ const FIRECRAWL_SPEC: ProviderSpec = ProviderSpec {
 
 /// Canonical chain order. Tavily's RAG-tuned results keep the primary slot;
 /// Exa (semantic search, native filter support) outranks the keyword engines
-/// among the newcomers; TinyFish is the free keyword/fetch tier; Firecrawl
-/// keeps its historical last-resort slot because its search cannot honor
-/// filters. `GROK_SEARCH_SOURCE_PROVIDERS` overrides this order entirely.
+/// among the newcomers. Free TinyFish precedes credit-metered Context.dev.
+/// Context.dev and Firecrawl cannot honor search filters. Firecrawl remains
+/// last. `GROK_SEARCH_SOURCE_PROVIDERS` overrides this order entirely.
 const CANONICAL_SOURCE_ORDER: [&ProviderSpec; 5] = [
     &TAVILY_SPEC,
     &EXA_SPEC,
-    &CONTEXT_SPEC,
     &TINYFISH_SPEC,
+    &CONTEXTDEV_SPEC,
     &FIRECRAWL_SPEC,
 ];
 
@@ -329,17 +329,6 @@ fn instantiate_source(
                     key,
                 )) as Arc<dyn SourceProvider>
             }),
-        "context" => config
-            .context_enabled
-            .then(|| config.context_api_key.clone())
-            .flatten()
-            .map(|key| {
-                Arc::new(ContextProvider::with_client(
-                    http.clone(),
-                    config.context_api_url.clone(),
-                    key,
-                )) as Arc<dyn SourceProvider>
-            }),
         "tinyfish" => config
             .tinyfish_enabled
             .then(|| config.tinyfish_api_key.clone())
@@ -349,6 +338,17 @@ fn instantiate_source(
                     http.clone(),
                     config.tinyfish_search_api_url.clone(),
                     config.tinyfish_fetch_api_url.clone(),
+                    key,
+                )) as Arc<dyn SourceProvider>
+            }),
+        "contextdev" => config
+            .contextdev_enabled
+            .then(|| config.contextdev_api_key.clone())
+            .flatten()
+            .map(|key| {
+                Arc::new(ContextProvider::with_client(
+                    http.clone(),
+                    config.contextdev_api_url.clone(),
                     key,
                 )) as Arc<dyn SourceProvider>
             }),
@@ -371,8 +371,8 @@ fn provider_enabled(spec: &ProviderSpec, config: &Config) -> bool {
     match spec.name {
         "tavily" => config.tavily_enabled,
         "exa" => config.exa_enabled,
-        "context" => config.context_enabled,
         "tinyfish" => config.tinyfish_enabled,
+        "contextdev" => config.contextdev_enabled,
         "firecrawl" => config.firecrawl_enabled,
         _ => false,
     }
@@ -394,7 +394,7 @@ pub fn validate_source_providers(config: &Config) -> Result<()> {
     for name in &config.source_providers {
         if !CANONICAL_SOURCE_ORDER.iter().any(|spec| spec.name == name) {
             return Err(GrokSearchError::InvalidParams(format!(
-                "unknown source provider \"{name}\" in GROK_SEARCH_SOURCE_PROVIDERS (valid: tavily, exa, context, tinyfish, firecrawl)"
+                "unknown source provider \"{name}\" in GROK_SEARCH_SOURCE_PROVIDERS (valid: tavily, exa, tinyfish, contextdev, firecrawl)"
             )));
         }
     }
@@ -1418,8 +1418,8 @@ impl SearchService {
         let grok_probe = self.probe_grok().await;
         let tavily_probe = self.probe_chain_source("tavily").await;
         let exa_probe = self.probe_chain_source("exa").await;
-        let context_probe = self.probe_chain_source("context").await;
         let tinyfish_probe = self.probe_chain_source("tinyfish").await;
+        let contextdev_probe = self.probe_chain_source("contextdev").await;
         let firecrawl_probe = self.probe_chain_source("firecrawl").await;
         let source_chain: Vec<&str> = self
             .source_slots
@@ -1490,18 +1490,18 @@ impl SearchService {
                 "reachable": exa_probe.ok,
                 "detail": exa_probe.detail,
             },
-            "context": {
-                "api_url": self.config.context_api_url,
-                "enabled": self.config.context_enabled,
-                "reachable": context_probe.ok,
-                "detail": context_probe.detail,
-            },
             "tinyfish": {
                 "search_api_url": self.config.tinyfish_search_api_url,
                 "fetch_api_url": self.config.tinyfish_fetch_api_url,
                 "enabled": self.config.tinyfish_enabled,
                 "reachable": tinyfish_probe.ok,
                 "detail": tinyfish_probe.detail,
+            },
+            "contextdev": {
+                "api_url": self.config.contextdev_api_url,
+                "enabled": self.config.contextdev_enabled,
+                "reachable": contextdev_probe.ok,
+                "detail": contextdev_probe.detail,
             },
             "firecrawl": {
                 "api_url": self.config.firecrawl_api_url,
@@ -1805,7 +1805,7 @@ fn fallback_remediation(notes: &[SourceNote]) -> String {
         // before asking for a remediation. Raising the budget would not
         // instantiate a switched-off provider, so it is not offered here.
         parts.push(
-            "A source provider is switched off; enable it (TAVILY_ENABLED / EXA_ENABLED / TINYFISH_ENABLED / FIRECRAWL_ENABLED).",
+            "A source provider is switched off; enable it (TAVILY_ENABLED / EXA_ENABLED / TINYFISH_ENABLED / CONTEXT_DEV_ENABLED / FIRECRAWL_ENABLED).",
         );
     }
     if has(NoteKind::Broken) {
@@ -2789,7 +2789,7 @@ async fn generic_source_fetch(chain: &[SourceEntry], url: &str) -> Result<Fetche
 /// The keys that make a generic fetch possible at all. Named from one place so
 /// the `web_fetch` error and the inline-enrichment note cannot drift apart.
 const SOURCE_PROVIDER_KEYS: &str =
-    "TAVILY_API_KEY, EXA_API_KEY, TINYFISH_API_KEY or FIRECRAWL_API_KEY";
+    "TAVILY_API_KEY, EXA_API_KEY, TINYFISH_API_KEY, CONTEXT_DEV_API_KEY or FIRECRAWL_API_KEY";
 
 /// Why an ordinary URL could not be enriched.
 ///
@@ -3752,6 +3752,7 @@ mod enrich_tests {
             "TAVILY_API_KEY",
             "EXA_API_KEY",
             "TINYFISH_API_KEY",
+            "CONTEXT_DEV_API_KEY",
             "FIRECRAWL_API_KEY",
         ] {
             assert!(
@@ -3910,7 +3911,7 @@ mod enrich_tests {
             matches!(
                 err,
                 GrokSearchError::MissingConfig(
-                    "TAVILY_API_KEY, EXA_API_KEY, TINYFISH_API_KEY or FIRECRAWL_API_KEY"
+                    "TAVILY_API_KEY, EXA_API_KEY, TINYFISH_API_KEY, CONTEXT_DEV_API_KEY or FIRECRAWL_API_KEY"
                 )
             ),
             "expected MissingConfig, got: {err:?}"

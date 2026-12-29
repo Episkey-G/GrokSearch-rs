@@ -8,11 +8,11 @@ MCP client
       -> src/service.rs
       -> credential provider: static API key or xAI OAuth token
       -> Grok Responses provider: /v1/responses with web_search and optional x_search
-      -> source chain (ordered; default tavily -> exa -> context -> tinyfish -> firecrawl)
+      -> source chain (ordered; default tavily -> exa -> tinyfish -> contextdev -> firecrawl)
            -> Tavily provider: search / extract / map
            -> Exa provider: semantic search / contents fetch
-           -> Context.dev provider: Highlights search / Markdown fetch
            -> TinyFish provider: search / JS-rendering fetch
+           -> Context.dev provider: Highlights search / Markdown fetch
            -> Firecrawl provider: search / scrape fallback
       -> source cache
 ```
@@ -21,9 +21,9 @@ MCP client
 
 - `web_search` is the AI search path. Grok Responses is primary.
 - `get_sources` retrieves cached sources by `session_id`.
-- `web_fetch` fetches page content through the source chain in order (Tavily Extract, Exa contents, Context.dev Markdown, TinyFish fetch, Firecrawl scrape — whichever are configured; first non-empty page wins).
+- `web_fetch` fetches page content through the source chain in order (Tavily Extract, Exa contents, TinyFish fetch, Context.dev Markdown, Firecrawl scrape — whichever are configured; first non-empty page wins).
 - `web_map` discovers URLs through Tavily Map (the only provider with a real site-map endpoint). It is a dedicated capability rather than a chain position: a `GROK_SEARCH_SOURCE_PROVIDERS` list that leaves Tavily out of the supplemental chain still gets map from a configured `TAVILY_API_KEY`.
-- Source providers are not the default answer generators inside `web_search`; they provide enrichment, fallback sources, fetch, and map capability. The chain order is canonical (`tavily, exa, context, tinyfish, firecrawl`) over configured providers, or exactly `GROK_SEARCH_SOURCE_PROVIDERS` when set.
+- Source providers are not the default answer generators inside `web_search`; they provide enrichment, fallback sources, fetch, and map capability. The chain order is canonical (`tavily, exa, tinyfish, contextdev, firecrawl`) over configured providers, or exactly `GROK_SEARCH_SOURCE_PROVIDERS` when set.
 - Agents should use `web_search` for concise sourced summaries, call `get_sources` before source-specific claims, citation lists, or follow-up fetches, and call `web_fetch` for exact page evidence, quotes, technical details, or when the summary is insufficient.
 
 ## Provider Layer
@@ -48,9 +48,9 @@ OAuth login is not a service boundary. `grok-search-rs login` temporarily listen
 Sources retain their origin through the `provider` field:
 
 - `grok_responses`: native Responses citation or web search source. Listed by use: cited sources first (in citation order, `evidence: "cited"`), then pages Grok opened (`evidence: "opened"`), then the remaining search hits.
-- `{provider}_enrichment` (`tavily_enrichment`, `exa_enrichment`, `context_enrichment`, `tinyfish_enrichment`, `firecrawl_enrichment`): supplemental source after Grok succeeds, named for the chain provider that served it. Listed after the sources Grok used and before the remaining search hits.
-- `{provider}_fallback` (`tavily_fallback`, `exa_fallback`, `context_fallback`, `tinyfish_fallback`, `firecrawl_fallback`): source used because Grok failed or was unverifiable, named for the chain provider that served it.
-- `tavily` / `exa` / `context` / `tinyfish` / `firecrawl`: direct provider source before orchestration rewrites provenance.
+- `{provider}_enrichment` (`tavily_enrichment`, `exa_enrichment`, `tinyfish_enrichment`, `contextdev_enrichment`, `firecrawl_enrichment`): supplemental source after Grok succeeds, named for the chain provider that served it. Listed after the sources Grok used and before the remaining search hits.
+- `{provider}_fallback` (`tavily_fallback`, `exa_fallback`, `tinyfish_fallback`, `contextdev_fallback`, `firecrawl_fallback`): source used because Grok failed or was unverifiable, named for the chain provider that served it.
+- `tavily` / `exa` / `tinyfish` / `contextdev` / `firecrawl`: direct provider source before orchestration rewrites provenance.
 
 ## Fallback Rules
 

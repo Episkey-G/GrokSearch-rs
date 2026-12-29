@@ -37,10 +37,13 @@ impl ContextProvider {
         let raw = self
             .post(
                 "search",
-                &json!({"query":query,"numResults":limit,"highlightsOptions":{"enabled":true}}),
+                &json!({
+                    "query": query,
+                    "limit": limit,
+                    "index": {"id": "web", "highlights": {}}
+                }),
             )
             .await?;
-        complete(&raw, "partial")?;
         let results = raw
             .get("results")
             .and_then(Value::as_array)
@@ -52,14 +55,12 @@ impl ContextProvider {
                     .get("url")
                     .and_then(Value::as_str)
                     .filter(|value| http_url(value))?;
-                let mut source = Source::new(url, "context");
+                let mut source = Source::new(url, "contextdev");
                 if let Some(title) = item.get("title").and_then(Value::as_str) {
                     source = source.with_title(title);
                 }
                 let highlights = item
                     .get("highlights")
-                    .filter(|value| value.get("code").and_then(Value::as_str) == Some("SUCCESS"))
-                    .and_then(|value| value.get("highlights"))
                     .and_then(Value::as_array)
                     .map(|values| {
                         values
@@ -91,9 +92,16 @@ impl ContextProvider {
             ));
         }
         let raw = self
-            .post("scrape", &json!({"url":url,"formats":{"markdown":true}}))
+            .post(
+                "web/scrape",
+                &json!({"url":url,"formats":{"markdown":true}}),
+            )
             .await?;
-        complete(&raw, "isPartial")?;
+        if !matches!(raw.get("isPartial"), None | Some(Value::Bool(false))) {
+            return Err(GrokSearchError::Provider(
+                "Context.dev returned an incomplete response".into(),
+            ));
+        }
         let markdown = raw
             .get("markdown")
             .filter(|value| value.get("success").and_then(Value::as_bool) == Some(true));
@@ -116,8 +124,8 @@ impl ContextProvider {
         })
     }
 
-    async fn post(&self, operation: &str, body: &Value) -> Result<Value> {
-        let endpoint = format!("{}/web/{operation}", self.api_url);
+    async fn post(&self, path: &str, body: &Value) -> Result<Value> {
+        let endpoint = format!("{}/{path}", self.api_url);
         post_json_with_status(&self.client, &endpoint, &self.api_key, body, "Context.dev")
             .await
             .map_err(|failure| {
@@ -136,15 +144,6 @@ impl ContextProvider {
                     _ => GrokSearchError::Provider("Context.dev request failed".into()),
                 }
             })
-    }
-}
-
-fn complete(raw: &Value, field: &str) -> Result<()> {
-    match raw.get(field) {
-        None | Some(Value::Bool(false)) => Ok(()),
-        _ => Err(GrokSearchError::Provider(
-            "Context.dev returned an incomplete response".into(),
-        )),
     }
 }
 
