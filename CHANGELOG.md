@@ -2,6 +2,17 @@
 
 All notable changes to GrokSearch-rs are documented here.
 
+## 0.1.30 - 2026-12-31
+
+### Changed
+
+- **npm 发布改用 trusted publishing,不再依赖 `NPM_TOKEN`(#66)。** 发版 workflow 的
+  两个 npm 任务改为通过 GitHub Actions OIDC 向 npm 认证,provenance 由 npm 自动附带。
+  起因是 0.1.29:原来的发布 token 已在 2026-12-08 过期,而 npm 对失效 token 的上传
+  请求返回 `E404` 而不是 401,5 个平台包全部发布失败,主包随之被跳过。
+  **0.1.29 因此只有 GitHub Release 和 GHCR 镜像,没有发布到 npm**;它的全部内容
+  (Context.dev 来源提供方)随本版本在 npm 上可用。除发布方式外,本版本没有代码改动。
+
 ## 0.1.29 - 2026-12-31
 
 ### Added
