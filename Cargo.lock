@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "grok-search-rs"
-version = "0.1.28"
+version = "0.1.30"
 dependencies = [
  "anyhow",
  "async-trait",
