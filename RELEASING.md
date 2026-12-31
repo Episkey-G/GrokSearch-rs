@@ -39,7 +39,15 @@ Both predate the tag-triggered auto-sync and remain for offline use.
 
 ## Prerequisites
 
-- `secrets.NPM_TOKEN` configured
+- npm publishing uses [trusted publishing](https://docs.npmjs.com/trusted-publishers)
+  (GitHub Actions OIDC) — there is no npm token secret. Each of the 6 packages
+  (`grok-search-rs` and the 5 `@epsiekygrr_zedxx/grok-search-rs-<platform>`
+  packages) must have a trusted publisher on npmjs.com (package → Settings →
+  Trusted Publisher → GitHub Actions) with user `Episkey-G`, repository
+  `GrokSearch-rs`, workflow filename `release.yml`, no environment, and
+  `npm publish` allowed. The fields are case-sensitive, and renaming
+  `release.yml` or the repository breaks publishing until the trusted
+  publishers are recreated.
 - No branch protection rule on `main` blocking `github-actions[bot]`
 - **One-time, after the first tagged release that pushes the image**: set
   `ghcr.io/episkey-g/grok-search-rs` to **public** in the package settings

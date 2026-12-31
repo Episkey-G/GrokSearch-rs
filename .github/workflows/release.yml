@@ -296,7 +296,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
       - name: Download artifact
@@ -321,11 +321,13 @@ jobs:
           VERSION=${GITHUB_REF#refs/tags/v}
           npm version "$VERSION" --no-git-tag-version --allow-same-version
 
+      # Authenticates through npm trusted publishing (GitHub Actions OIDC,
+      # `id-token: write` above) — no token. Needs npm >= 11.5.1 / Node >=
+      # 22.14, and each package must list this repo + `release.yml` as a
+      # trusted publisher on npmjs.com. Provenance is attached automatically.
       - name: Publish platform package
-        run: npm publish --access public --provenance
+        run: npm publish --access public
         working-directory: npm/platforms/${{ matrix.platform }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   publish-npm:
     name: Publish main npm package
@@ -339,7 +341,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
       - name: Sync npm versions
@@ -361,11 +363,10 @@ jobs:
         env:
           VERSION: ${{ github.ref_name }}
 
+      # Trusted publishing, same as the platform packages above.
       - name: Publish main package
-        run: npm publish --access public --provenance
+        run: npm publish --access public
         working-directory: npm/grok-search-rs
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   sync-main:
     name: Sync version bump back to main
